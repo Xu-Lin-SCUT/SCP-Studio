@@ -1,0 +1,364 @@
+import { $, esc, toast, download, stem } from "./ui.js";
+import { Drawing, drawShape } from "./marks.js";
+import { Results } from "./results.js";
+const O = OpenSeadragon;
+// Limit the off-screen backing store on high-DPI monitors. Source tiles stay full resolution.
+O.pixelDensityRatio = Math.min(devicePixelRatio, 1.25);
+const P = (x, y) => new O.Point(x, y);
+const apply = (m, [x, y]) =>
+  m.slice(0, 2).map(([a, b, c]) => a * x + b * y + c);
+let serial = 0;
+export class Pane {
+  grid = { show: false, size: 512, stride: 512, alpha: 0.42 };
+  results = new Results();
+  points = [];
+  mode = "rgb";
+  ready = false;
+  tool = 0;
+  hidden = false;
+  constructor(app, rec) {
+    this.app = app;
+    this.rec = rec;
+    this.meta = rec.meta;
+    this.gains = Array(this.meta.channels).fill(1);
+    const root = (this.root = document.createElement("div"));
+    root.className = "pane";
+    const navId = "nav" + ++serial;
+    root.innerHTML =
+      '<div class="viewer"></div><canvas class="draw"></canvas><div class="navigatorBox"><div id="' +
+      navId +
+      '"></div></div><div class="scaleBar"></div><div class="paneName cut" hidden>' +
+      esc(this.meta.name) +
+      "</div>";
+    $("#panes").append(root);
+    this.canvas = $(".draw", root);
+    this.draw = new Drawing(this);
+    this.nav = $("#" + navId, root);
+    this.nav.innerHTML = '<img draggable="false"><div></div>';
+    const aspect = this.meta.width / this.meta.height;
+    this.nav.style.aspectRatio = aspect;
+    this.nav.style[aspect > 1.1 ? "width" : "height"] = "100%";
+    const jump = (e) => {
+      if (!this.ready) return;
+      const rect = this.nav.getBoundingClientRect();
+      this.goto(
+        [
+          ((e.clientX - rect.x) / rect.width) * this.meta.width,
+          ((e.clientY - rect.y) / rect.height) * this.meta.height,
+        ],
+        this.factor(),
+      );
+      this.changed();
+    };
+    this.nav.onpointerdown = (e) => {
+      this.nav.setPointerCapture(e.pointerId);
+      jump(e);
+    };
+    this.nav.onpointermove = (e) => {
+      if (e.buttons === 1) jump(e);
+    };
+    this.v = O({
+      element: $(".viewer", root),
+      showNavigationControl: false,
+      animationTime: 0.17,
+      blendTime: 0.08,
+      zoomPerScroll: 1.15,
+      immediateRender: false,
+      constrainDuringPan: true,
+      visibilityRatio: 0.4,
+      minZoomImageRatio: 0.65,
+      maxZoomPixelRatio: 8,
+      maxImageCacheCount: 112,
+      imageLoaderLimit: 6,
+      timeout: 30000,
+      drawer: "canvas",
+      gestureSettingsMouse: {
+        clickToZoom: false,
+        dblClickToZoom: false,
+        scrollToZoom: true,
+      },
+      showSequenceControl: false,
+    });
+    this.v.addHandler("open", () => {
+      this.ready = true;
+      const item = this.v.world.getItemAt(0);
+      const mode = this.mode;
+      const indicate = () => {
+        if (this.ready && this.v.world.getItemAt(0) === item)
+          this.root.dataset.loaded = item.getFullyLoaded() ? mode : "";
+      };
+      item.addHandler("fully-loaded-change", indicate);
+      requestAnimationFrame(indicate);
+      if (this.saved) this.goto(this.saved.xy, this.saved.f);
+      else if (this.meta.name === "CMU-1-Small-Region.svs")
+        this.v.viewport.zoomBy(1.75, null, true);
+      this.changed();
+      if (this.app.active !== this) this.app.active?.changed();
+    });
+    this.failedTiles = 0;
+    this.v.addHandler("tile-load-failed", () => {
+      this.failedTiles++;
+      toast("有图块加载失败，请检查文件或压缩编码");
+    });
+    this.v.addHandler("animation", () => this.changed());
+    this.v.addHandler("resize", () => this.redraw());
+    for (const type of ["pointerdown", "wheel"])
+      root.addEventListener(
+        type,
+        () => {
+          if (app.active !== this) app.focus(this);
+        },
+        true,
+      );
+    root.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      app.focus(this);
+      app.menu(e);
+    });
+    root.addEventListener("pointermove", (e) => {
+      if (!this.ready) return;
+      const [x, y] = this.at(e);
+      $("#coords").textContent = "X " + Math.round(x) + "　 Y " + Math.round(y);
+      const other = app.other(this);
+      if (app.link && other) {
+        other.cross = apply(app.map(this), [x, y]);
+        other.redraw();
+      }
+    });
+    root.addEventListener("pointerleave", () => {
+      const other = app.other(this);
+      if (other) {
+        other.cross = null;
+        other.redraw();
+      }
+    });
+    root.addEventListener("dblclick", (e) => {
+      if (!this.ready || this.tool || e.target.closest(".navigatorBox")) return;
+      const xy = this.at(e);
+      if (app.match) {
+        this.points.push(xy);
+        this.redraw();
+        app.pairbar();
+      } else this.results.edit(this, ...xy);
+    });
+    this.load();
+  }
+  load(mode = "rgb") {
+    this.root.dataset.loaded = "";
+    if (this.ready) this.saved = { xy: this.center(), f: this.factor() };
+    this.mode = mode;
+    this.ready = false;
+    const { id, width, height, tile, maxLevel } = this.meta;
+    $("img", this.nav).src =
+      "/tiles/" +
+      id +
+      "/" +
+      Math.min(maxLevel, 8) +
+      "/0/0?mode=" +
+      encodeURIComponent(mode);
+    this.v.open({
+      width,
+      height,
+      tileSize: tile,
+      minLevel: Math.min(8, maxLevel),
+      maxLevel,
+      getTileUrl: (z, x, y) =>
+        "/tiles/" +
+        id +
+        "/" +
+        z +
+        "/" +
+        x +
+        "/" +
+        y +
+        "?mode=" +
+        encodeURIComponent(mode),
+    });
+  }
+  destroy() {
+    this.ready = false;
+    cancelAnimationFrame(this.raf);
+    this.v.destroy();
+    this.root.remove();
+  }
+  factor() {
+    return this.v.viewport.viewportToImageZoom(this.v.viewport.getZoom(true));
+  }
+  center() {
+    const q = this.v.viewport.viewportToImageCoordinates(
+      this.v.viewport.getCenter(true),
+    );
+    return [q.x, q.y];
+  }
+  world(x, y) {
+    const q = this.v.viewport.viewerElementToImageCoordinates(P(x, y));
+    return [q.x, q.y];
+  }
+  at(e) {
+    const r = this.root.getBoundingClientRect();
+    return this.world(e.clientX - r.left, e.clientY - r.top);
+  }
+  goto([x, y], f) {
+    if (!this.ready) return;
+    const vp = this.v.viewport;
+    vp.zoomTo(vp.imageToViewportZoom(f), null, true);
+    vp.panTo(vp.imageToViewportCoordinates(x, y), true);
+    this.redraw();
+  }
+  zoom(k, x, y) {
+    if (!this.ready) return;
+    const vp = this.v.viewport;
+    vp.zoomBy(k, x == null ? null : vp.pointFromPixel(P(x, y), true));
+    vp.applyConstraints();
+  }
+  changed() {
+    if (!this.ready) return;
+    this.redraw();
+    if (this.app.active !== this) return;
+    const f = this.factor(),
+      power = this.meta.power;
+    $("#scale").textContent = power
+      ? (f * power).toFixed(1) + "×"
+      : (100 * f).toFixed(1) + "%";
+    $(".magControl").hidden = !power;
+    if (power) $("#mag").value = Math.round(f * power);
+    const other = this.app.other(this);
+    if (this.app.link && other?.ready) {
+      const m = this.app.map(this);
+      other.goto(
+        apply(m, this.center()),
+        f / Math.sqrt(Math.abs(m[0][0] * m[1][1] - m[1][0] * m[0][1])),
+      );
+    }
+  }
+  setTool(n) {
+    this.draw.cancel();
+    this.tool = n;
+    this.root.classList.toggle("paint", !!n);
+  }
+  redraw() {
+    if (this.raf) return;
+    this.raf = requestAnimationFrame(() => {
+      this.raf = 0;
+      if (this.ready) this.render();
+    });
+  }
+  render() {
+    const c = this.canvas,
+      w = c.clientWidth,
+      h = c.clientHeight,
+      dpr = Math.min(devicePixelRatio, 1.25);
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+    }
+    const f = this.factor(),
+      [x, y] = this.center(),
+      ox = w / 2 - x * f,
+      oy = h / 2 - y * f;
+    const box = $("div", this.nav);
+    const rx = 100 / (f * this.meta.width),
+      ry = 100 / (f * this.meta.height);
+    Object.assign(box.style, {
+      left: -ox * rx + "%",
+      top: -oy * ry + "%",
+      width: w * rx + "%",
+      height: h * ry + "%",
+    });
+    const screen = ([a, b]) => [ox + a * f, oy + b * f];
+    const unit = this.rec.mpp[0] || 1,
+      n = (80 * unit) / f,
+      k = 10 ** Math.floor(Math.log10(n));
+    const length =
+      [1, 2, 5, 10].reduce((a, b) =>
+        Math.abs(a * k - n) < Math.abs(b * k - n) ? a : b,
+      ) * k;
+    const label = this.rec.mpp[0]
+      ? length >= 1000
+        ? length / 1000 + " mm"
+        : length + " μm"
+      : length + " px";
+    const scale = $(".scaleBar", this.root);
+    if (this.label !== label) {
+      scale.innerHTML = label + "<div></div>";
+      this.label = label;
+    }
+    scale.firstElementChild.style.width = (length * f) / unit + "px";
+    const paint = !!(
+      this.grid.show ||
+      this.results.layers.length ||
+      this.rec.items.length ||
+      this.draw.tmp ||
+      this.points.length ||
+      this.cross
+    );
+    if (!paint && !this.painted) return;
+    this.painted = paint;
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    this.results.draw(ctx, f, ox, oy, w, h);
+    const g = this.grid;
+    if (g.show && f * g.stride >= 5) {
+      ctx.save();
+      ctx.strokeStyle = "#18354d";
+      ctx.globalAlpha = g.alpha;
+      ctx.beginPath();
+      for (
+        let i =
+          Math.max(0, Math.floor((-ox / f - g.size) / g.stride) + 1) * g.stride;
+        i < Math.min(this.meta.width, (w - ox) / f);
+        i += g.stride
+      )
+        for (
+          let j =
+            Math.max(0, Math.floor((-oy / f - g.size) / g.stride) + 1) *
+            g.stride;
+          j < Math.min(this.meta.height, (h - oy) / f);
+          j += g.stride
+        )
+          ctx.rect(...screen([i, j]), g.size * f, g.size * f);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (!this.hidden)
+      this.rec.items.forEach((a, i) => {
+        if (!(this.draw.tmp && this.tool === 5 && this.rec.sel === i))
+          drawShape(ctx, a, screen, this.rec.mpp, i === this.rec.sel);
+      });
+    if (this.draw.tmp)
+      drawShape(ctx, this.draw.tmp, screen, this.rec.mpp, true, true);
+    this.points.forEach((p, i) => {
+      const [u, v] = screen(p);
+      ctx.fillStyle = "#007d74";
+      ctx.beginPath();
+      ctx.arc(u, v, 11, 0, 7);
+      ctx.fill();
+      ctx.fillStyle = "white";
+      ctx.font = "bold 13px Segoe UI";
+      ctx.fillText(i + 1, u - 4, v + 4);
+    });
+    if (this.cross) {
+      const [u, v] = screen(this.cross);
+      ctx.strokeStyle = "#008779";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(u - 14, v);
+      ctx.lineTo(u + 14, v);
+      ctx.moveTo(u, v - 14);
+      ctx.lineTo(u, v + 14);
+      ctx.stroke();
+    }
+  }
+  capture() {
+    if (!this.ready) return;
+    const base = $(".viewer canvas", this.root);
+    const c = document.createElement("canvas");
+    c.width = base.width;
+    c.height = base.height;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(base, 0, 0);
+    ctx.drawImage(this.canvas, 0, 0, c.width, c.height);
+    c.toBlob((blob) => download(stem(this.meta.name) + "_view.png", blob));
+  }
+}

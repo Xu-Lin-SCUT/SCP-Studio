@@ -1,0 +1,384 @@
+import { api, stem, hex, toast } from "./ui.js";
+export const tools = [
+  "移动",
+  "固定矩形",
+  "矩形",
+  "多边形",
+  "测量工具",
+  "修改工具",
+];
+const defaults = {
+  肿瘤区域: [255, 0, 0, 255],
+  基质区域: [0, 0, 255, 255],
+  其他区域: [142, 255, 111, 255],
+};
+export function distance([a, b], mpp) {
+  return Math.hypot((a[0] - b[0]) * mpp[0], (a[1] - b[1]) * mpp[1]);
+}
+export function validate(raw, meta) {
+  if (
+    !raw?.image_path ||
+    stem(raw.image_path) !== stem(meta.name) ||
+    !raw.annotation ||
+    !raw.color_and_type
+  )
+    throw Error("原版标注的图像名称或字段不匹配");
+  const cats = raw.color_and_type,
+    items = Object.values(raw.annotation);
+  if (
+    !Object.keys(cats).length ||
+    Object.entries(cats).some(
+      ([k, c]) =>
+        !k ||
+        !Array.isArray(c) ||
+        ![3, 4].includes(c.length) ||
+        c.some((x) => !Number.isInteger(x) || x < 0 || x > 255),
+    )
+  )
+    throw Error("无效的分类或颜色");
+  for (const a of items) {
+    const p = a.location;
+    if (
+      !Object.hasOwn(cats, a.type) ||
+      (a.tool === tools[4] &&
+        a.distance !== undefined &&
+        (!Number.isFinite(a.distance) || a.distance < 0)) ||
+      !tools.slice(1, 5).includes(a.tool) ||
+      !Array.isArray(p) ||
+      (a.tool === "多边形" ? p.length < 3 : p.length !== 2) ||
+      p.some(
+        (q) => !Array.isArray(q) || q.length !== 2 || !q.every(Number.isFinite),
+      )
+    )
+      throw Error("标注几何信息不完整");
+    a.color = cats[a.type];
+  }
+  return { cats, items };
+}
+export class Record {
+  constructor(meta, update, categories) {
+    this.meta = meta;
+    this.rev = meta.rev;
+    this.update = update;
+    this.data = meta.doc || {
+      cats: structuredClone(categories || defaults),
+      items: [],
+      mpp: meta.mpp,
+    };
+    this.cat = Object.keys(this.data.cats)[0];
+    this.sel = -1;
+    this.past = [];
+    this.future = [];
+    this.queue = Promise.resolve();
+    this.pending = 0;
+  }
+  get items() {
+    return this.data.items;
+  }
+  get cats() {
+    return this.data.cats;
+  }
+  get mpp() {
+    return this.data.mpp;
+  }
+  get calibrated() {
+    return this.mpp.every((v) => Number.isFinite(v) && v > 0);
+  }
+  get selected() {
+    return this.items[this.sel];
+  }
+  export() {
+    return {
+      image_path: this.meta.path,
+      color_and_type: this.cats,
+      annotation: Object.fromEntries(this.items.map((a, i) => ["标注" + i, a])),
+    };
+  }
+  change(fn) {
+    this.past.push(structuredClone(this.data));
+    if (this.past.length > 50) this.past.shift();
+    this.future = [];
+    fn();
+    this.save();
+  }
+  undo(redo = false) {
+    const src = redo ? this.future : this.past,
+      dst = redo ? this.past : this.future;
+    if (!src.length) return;
+    dst.push(this.data);
+    this.data = src.pop();
+    this.sel = -1;
+    this.save();
+  }
+  save() {
+    if (!Object.hasOwn(this.cats, this.cat))
+      this.cat = Object.keys(this.cats)[0];
+    for (const a of this.items) {
+      a.color = this.cats[a.type];
+      if (a.tool === tools[4] && this.calibrated && a.distance == null)
+        a.distance = distance(a.location, this.mpp);
+    }
+    this.pending++;
+    this.update();
+    const doc = structuredClone(this.data);
+    this.queue = this.queue.then(async () => {
+      try {
+        const saved = await api("draft", {
+          id: this.meta.id,
+          rev: this.rev,
+          doc,
+        });
+        this.rev = saved.rev;
+        this.error = null;
+      } catch (e) {
+        this.error = e.message;
+        toast(e.message);
+      } finally {
+        this.pending--;
+        this.update(true);
+      }
+    });
+  }
+}
+
+export function drawShape(
+  ctx,
+  a,
+  toScreen,
+  mpp,
+  selected = false,
+  preview = false,
+) {
+  const pts = a.location.map(toScreen),
+    [x, y] = pts[0],
+    [x2, y2] = pts.at(-1);
+  ctx.save();
+  ctx.lineWidth = selected ? 2.6 : 1.8;
+  ctx.strokeStyle = hex(a.color);
+  ctx.fillStyle = ctx.strokeStyle + "15";
+  ctx.beginPath();
+  if (a.tool === tools[1] || a.tool === tools[2])
+    ctx.rect(x, y, x2 - x, y2 - y);
+  else {
+    pts.forEach(([u, v]) => ctx.lineTo(u, v));
+    if (a.tool === tools[3] && !preview) ctx.closePath();
+  }
+  ctx.stroke();
+  if (a.tool !== tools[4]) ctx.fill();
+  if (a.tool === tools[4]) {
+    const d =
+      !preview && a.distance != null
+        ? a.distance
+        : mpp.every(Boolean)
+          ? distance(a.location, mpp)
+          : a.distance;
+    const txt = d
+      ? d.toFixed(2) + " μm"
+      : distance(a.location, [1, 1]).toFixed(1) + " px";
+    ctx.font = "bold 13px Segoe UI";
+    const w = ctx.measureText(txt).width;
+    ctx.fillStyle = "#142c3e";
+    ctx.fillRect((x + x2 - w) / 2 - 5, (y + y2) / 2 - 23, w + 10, 21);
+    ctx.fillStyle = "white";
+    ctx.fillText(txt, (x + x2 - w) / 2, (y + y2) / 2 - 8);
+  }
+  if (selected || preview) {
+    ctx.fillStyle = "white";
+    for (const [u, v] of a.tool === tools[1] ? pts.slice(0, 1) : pts) {
+      ctx.beginPath();
+      ctx.arc(u, v, 4, 0, 7);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  if (preview && a.tool === tools[3] && pts.length >= 4) {
+    const near = Math.hypot(x-x2,y-y2) <= 12;
+    ctx.beginPath();
+    ctx.arc(x,y,12,0,2*Math.PI);
+    ctx.strokeStyle = "#006756";
+    ctx.fillStyle = near ? "#00bf91" : "#ffffff88";
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export class Drawing {
+  constructor(pane) {
+    this.p = pane;
+    const c = pane.canvas;
+    c.onpointerdown = (e) => this.start(e);
+    c.onpointermove = (e) => this.move(e);
+    c.onpointerup = (e) => this.end(e);
+    c.onpointercancel = () => this.cancel();
+    c.onwheel = (e) => {
+      e.preventDefault();
+      pane.zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.offsetX, e.offsetY);
+    };
+  }
+  progress() {
+    if (this.p.app.active !== this.p) return;
+    const n = this.p.tool === 3 && this.tmp ? this.tmp.location.length - 1 : 0;
+    document.querySelector("#polyActions").hidden = !n;
+    document.querySelector("#finishPoly").disabled = n < 3;
+    document.querySelector("#vertexCount").textContent = n + " 点 · 双击或回到起点";
+  }
+  finish() {
+    if (!this.tmp || this.p.tool !== 3) return;
+    if (this.tmp.location.length < 4) return toast("至少需要三个顶点");
+    this.tmp.location.pop();
+    this.commit();
+  }
+  cancel() {
+    this.tmp = null;
+    this.progress();
+    this.drag = false;
+    this.p.redraw();
+  }
+  point(e) {
+    let [x, y] = this.p.world(e.offsetX, e.offsetY);
+    return [
+      Math.max(0, Math.min(x, this.p.meta.width)),
+      Math.max(0, Math.min(y, this.p.meta.height)),
+    ];
+  }
+  start(e) {
+    if (e.button || !this.p.ready) return;
+    const { tool, rec } = this.p,
+      p = this.point(e);
+    if (tool === 4 && !rec.calibrated) {
+      toast("请先在「图像」中填写 X / Y 像素尺寸");
+      return;
+    }
+    this.p.canvas.setPointerCapture(e.pointerId);
+    if (tool === 5) {
+      if (this.p.hidden) return toast("请先显示标注再修改");
+      const limit = 10 / this.p.factor();
+      let idx = -1,
+        closest = limit;
+      this.handle = -1;
+      for (let i = rec.items.length - 1; i >= 0; i--) {
+        const a = rec.items[i],
+          q = a.location;
+        for (let j = 0; j < (a.tool === tools[1] ? 1 : q.length); j++) {
+          const d = distance([p, q[j]], [1, 1]);
+          if (d < closest) {
+            closest = d;
+            idx = i;
+            this.handle = j;
+          }
+        }
+      }
+      if (idx < 0) idx = rec.items.findLastIndex((a) => contains(p, a, limit));
+      rec.sel = idx;
+      rec.update();
+      if (idx < 0 || this.handle < 0) return;
+      this.tmp = structuredClone(rec.selected);
+    } else if (tool === 3 && this.tmp) {
+      let q = this.tmp.location;
+      if (q.length >= 4 && distance([p,q[0]],[1,1])*this.p.factor() <= 12)
+        return this.finish();
+      if (distance([p,q.at(-2)],[1,1])*this.p.factor() < 3) {
+        if (performance.now()-this.lastClick < 500) this.finish();
+        return;
+      }
+      q.pop();
+      q.push(p, p);
+    } else
+      this.tmp = {
+        tool: tools[tool],
+        type: rec.cat,
+        color: rec.cats[rec.cat],
+        location: [p, p],
+      };
+    if (tool === 3) {
+      this.lastClick = performance.now();
+      this.progress();
+    }
+    this.drag = true;
+    this.move(e);
+  }
+  move(e) {
+    if (!this.tmp) return;
+    const { tool } = this.p,
+      p = this.point(e),
+      q = this.tmp.location;
+    if (tool === 3) {
+      q[q.length - 1] = p;
+      if (this.drag && e.buttons === 1 && distance([p,q.at(-2)],[1,1])*this.p.factor() > 8) {
+        q.push(p);
+        this.progress();
+      }
+    } else if (tool === 1 || this.tmp.tool === tools[1]) {
+      const [w, h] =
+        tool === 1 ? this.p.app.fixed : [q[1][0] - q[0][0], q[1][1] - q[0][1]];
+      const x = Math.max(0, Math.min(p[0], this.p.meta.width - w)),
+        y = Math.max(0, Math.min(p[1], this.p.meta.height - h));
+      this.tmp.location = [
+        [x, y],
+        [x + w, y + h],
+      ];
+    } else q[tool === 5 ? this.handle : 1] = p;
+    this.p.redraw();
+  }
+  end(e) {
+    if (!this.drag || !this.tmp || e.button) return;
+    this.move(e);
+    this.drag = false;
+    if (this.p.tool !== 3) this.commit();
+  }
+  commit() {
+    const { rec, tool, meta } = this.p,
+      a = this.tmp,
+      q = a.location;
+    this.cancel();
+    if (
+      a.tool === tools[3] &&
+      Math.abs(
+        q.reduce((area, [x, y], i) => {
+          const [u, v] = q[(i + 1) % q.length];
+          return area + x * v - y * u;
+        }, 0),
+      ) < 1e-6
+    )
+      return toast("多边形不能退化为线或点");
+    if (
+      a.tool === tools[2] &&
+      Math.abs((q[1][0] - q[0][0]) * (q[1][1] - q[0][1])) <= 128 ** 2
+    )
+      return toast("矩形面积需大于 128 × 128 像素");
+    if (a.tool === tools[1] && (q[1][0] > meta.width || q[1][1] > meta.height))
+      return toast("固定框超过图像尺寸");
+    if (a.tool === tools[4] && (!rec.calibrated || distance(q, rec.mpp) <= 10))
+      return toast("请先校准，测量长度需大于 10 μm");
+    if (a.tool === tools[4]) a.distance = distance(q, rec.mpp);
+    rec.change(() => {
+      if (tool === 5) rec.items[rec.sel] = a;
+      else rec.sel = rec.items.push(a) - 1;
+    });
+  }
+}
+function contains([x, y], a, limit) {
+  const q = a.location,
+    [[u, v], [s, t]] = q;
+  if (a.tool === tools[4]) {
+    const k = Math.max(
+      0,
+      Math.min(
+        1,
+        ((x - u) * (s - u) + (y - v) * (t - v)) /
+          ((s - u) ** 2 + (t - v) ** 2 || 1),
+      ),
+    );
+    return Math.hypot(x - u - k * (s - u), y - v - k * (t - v)) < limit;
+  }
+  if (a.tool !== tools[3])
+    return (x - u) * (x - s) <= 0 && (y - v) * (y - t) <= 0;
+  let hit = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
+    const [a, b] = q[i],
+      [c, d] = q[j];
+    if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) hit = !hit;
+  }
+  return hit;
+}

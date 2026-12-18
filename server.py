@@ -1,0 +1,268 @@
+"""Loopback-only, local workstation HTTP service. No external file URLs or uploads."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import mimetypes
+from pathlib import Path
+import subprocess
+import sys
+import threading
+from urllib.parse import urlsplit, parse_qs
+import webbrowser
+import http.client
+
+import numpy as np
+import psutil
+from scp.data import ROOT, draft, register, matrix_file, LegacyResults, jsonable, nuclei_file, preferences, recent
+from scp.slides import Store, EXT
+
+WEB = ROOT/'web'
+store = Store()
+from scp.remote import Connection, Remote
+remote_lock = threading.Lock()
+connections = {}
+remote = {}
+folder = ROOT/'slides'
+result_folder = None
+test_tiles = None
+
+
+def use_public_test():
+    """Limit a temporary range cache to verified data. Never list it as a normal slide."""
+    global folder, test_tiles
+    import scp.data
+    scp.data.DB = ROOT/'.local'/'nd'/'cases.sqlite3'
+    folder = ROOT/'.local'/'nd'
+    test_tiles = json.loads((folder/'verified.json').read_text())
+    path=folder/'Hamamatsu-1.ndpi'
+    if path.stat().st_size!=6901027524 or path.stat().st_mtime_ns!=test_tiles['mtime']:
+        raise ValueError('未验证的 NDPI 缓存')
+    test_tiles.update(requests=[],rejected=[])
+dialog_lock = threading.Lock()
+
+
+def browse(kind):
+    with dialog_lock:
+        value = subprocess.check_output([sys.executable, str(ROOT/'picker.py'), kind], timeout=600,
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return value.decode('utf-8').strip()
+
+
+def library():
+    files = []
+    for p in sorted(folder.iterdir(), key=lambda f: (f.name.startswith('Benchmark-'), f.name.casefold())):
+        if p.is_dir() and not p.is_symlink() and test_tiles is None:
+            try:
+                nested = next((item for item in p.iterdir() if item.suffix.lower() in EXT
+                               and item.is_file() and not item.is_symlink()), None)
+            except OSError:
+                continue
+            if nested:
+                files.append(dict(name=p.name+'/'+nested.name, id=store.add(nested),size=nested.stat().st_size))
+        elif p.suffix.lower() in EXT and p.is_file():
+            files.append(dict(name=p.name, id=store.add(p), size=p.stat().st_size))
+    history = []
+    for value in recent():
+        p = Path(value)
+        try:
+            if p.is_file():
+                history.append(dict(name=p.name, id=store.add(p), size=p.stat().st_size))
+        except OSError:
+            continue
+    return dict(files=files, folder=str(folder), preferences=preferences(), history=history)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection=True
+
+    def log_message(self, *args):
+        pass
+
+    def send_data(self, body, ctype='application/json', status=200, cache=False):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False, default=jsonable, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'private, max-age=3600' if cache else 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def dispatch(self):
+        global folder, result_folder
+        host = '127.0.0.1:'+str(self.server.server_port)
+        landing = self.command == 'GET' and self.path == '/'
+        if self.headers.get('Host') != host or (not landing and (self.headers.get('Origin', 'http://'+host) != 'http://'+host or self.headers.get('Sec-Fetch-Site', 'none') not in ('same-origin', 'none'))):
+            self.close_connection = True
+            return self.send_data({'error': '仅允许本机工作台访问'}, status=403)
+        url = urlsplit(self.path)
+        path = url.path
+        if self.command == 'POST':
+            n = int(self.headers.get('Content-Length', 0))
+            if self.headers.get('X-SCP') != '1' or n > 128*1024**2:
+                self.close_connection = True
+                return self.send_data({'error': '请求无效或超过 128 MiB'}, status=400)
+            raw = self.rfile.read(n)
+            if path == '/api/matrix/read':
+                if len(raw) > 2048:
+                    raise ValueError('配准矩阵过大')
+                m = np.load(io.BytesIO(raw), allow_pickle=False)
+                return self.send_data(register(dict(matrix=m)))
+            data = json.loads(raw)
+            if path in ('/api/ssh/list','/api/ssh/open'):
+                host, target = data['host'], data['path']
+                if test_tiles is not None or not target.startswith('/') or len(target)>4096:
+                    raise ValueError('请输入服务器绝对路径')
+                with remote_lock:
+                    if host not in connections:
+                        if len(connections)>=4:
+                            raise ValueError('连接数已达上限，请重启客户端')
+                        connections[host]=Connection(host)
+                    conn=connections[host]
+                if path.endswith('/list'):
+                    return self.send_data(conn.call('list', target))
+                slide=Remote(conn,target)
+                with remote_lock:
+                    if len(remote)>=8 and slide.id not in remote:
+                        raise ValueError('本次已打开 8 张远程切片，请重启释放缓存')
+                    remote[slide.id]=slide
+                return self.send_data(slide.info())
+            if path == '/api/preferences':
+                return self.send_data(preferences(data))
+            if path == '/api/result-folder':
+                picked = browse('folder')
+                if picked:
+                    result_folder = Path(picked)
+                return self.send_data(dict(folder=str(result_folder or '')))
+            if path == '/api/paired-result':
+                if not result_folder:
+                    raise ValueError('请先选择结果文件夹')
+                result = result_folder/(store.paths[data['id']].stem+'.pkl')
+                with result.open('rb') as file:
+                    return self.send_data(LegacyResults(file).load())
+            if path == '/api/open':
+                kind = data['kind']
+                if kind not in ('file', 'folder', 'results'):
+                    raise ValueError('未知选择类型')
+                result = browse(kind)
+                if not result:
+                    return self.send_data(None)
+                if kind == 'folder':
+                    folder = Path(result)
+                    return self.send_data(library())
+                if kind == 'results':
+                    with open(result, 'rb') as file:
+                        return self.send_data(LegacyResults(file).load())
+                return self.send_data(dict(id=store.add(result)))
+            if path == '/api/register':
+                return self.send_data(register(data))
+            if path == '/api/matrix':
+                return self.send_data(matrix_file(data), 'application/octet-stream')
+            if path == '/api/nuclei':
+                return self.send_data(nuclei_file(data), 'application/octet-stream')
+            if path == '/api/draft' and (data['id'] in store.paths or data['id'] in remote):
+                return self.send_data(draft(data['id'], data))
+        elif path == '/api/library':
+            return self.send_data(library())
+        elif path == '/api/health':
+            mem = psutil.Process().memory_info()
+            return self.send_data(dict(service='SCP Studio', test=test_tiles, rss=mem.rss, peak=getattr(mem, 'peak_wset', None),
+                                       bytes=store.bytes, hits=store.hits, misses=store.misses))
+        elif path.startswith('/api/slide/'):
+            key = path.split('/')[-1]
+            if key in remote:
+                return self.send_data(dict(**remote[key].info(), **draft(key)))
+            info = store.get(key).info()
+            recent(info['path'])
+            return self.send_data(dict(**info, **draft(key)))
+        elif path.startswith('/tiles/'):
+            _, _, key, z, x, y = path.split('/')
+            if test_tiles is not None:
+                coords=[int(z),int(x),int(y)]
+                test_tiles['requests'].append(coords)
+                if int(z)>13 and coords not in test_tiles['verified']:
+                    test_tiles['rejected'].append(coords)
+                    raise ValueError('未缓存原片范围')
+            mode = parse_qs(url.query).get('mode', ['rgb'])[0]
+            buf = store.tile(key, int(z), int(x), int(y), mode, remote.get(key))
+            return self.send_data(buf, 'image/jpeg', cache=True)
+        elif path == '/' or path.count('/') == 1:
+            file = WEB/(path.strip('/') or 'index.html')
+            if file.is_file() and file.resolve().parent == WEB:
+                mime = {'.js': 'text/javascript', '.svg': 'image/svg+xml'}.get(
+                    file.suffix) or mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
+                return self.send_data(file.read_bytes(), mime)
+        self.send_data(dict(error='未找到资源'), status=404)
+
+    def do_GET(self):
+        try:
+            self.dispatch()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as err:
+            self.close_connection = True
+            try:
+                self.send_data(dict(error=str(err) or type(err).__name__), status=400)
+            except OSError:
+                pass
+
+    do_POST = do_GET
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(120)
+        return sock, addr
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--port', default=18763, type=int)
+    parser.add_argument('--browser', action='store_true')
+    parser.add_argument('--real-test', action='store_true')
+    parser.add_argument('--ui-check', action='store_true')
+    parser.add_argument('--folder', type=Path, default=folder)
+    args = parser.parse_args()
+    if args.folder == folder: folder.mkdir(exist_ok=True)
+    folder = args.folder.resolve(strict=True)
+    if args.real_test:
+        use_public_test()
+    if args.ui_check:
+        import tempfile
+        import scp.data
+        scratch=tempfile.TemporaryDirectory(dir=ROOT/'.local')
+        scp.data.DB=Path(scratch.name)/'test.sqlite3'
+    if args.browser and args.port:
+        connection = http.client.HTTPConnection('127.0.0.1', args.port, timeout=1)
+        try:
+            connection.request('GET', '/api/health')
+            if json.loads(connection.getresponse().read()).get('service') == 'SCP Studio':
+                webbrowser.open(f'http://127.0.0.1:{args.port}/')
+                sys.exit(0)
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            connection.close()
+    with Server(('127.0.0.1', args.port), Handler) as server:
+        url = f'http://127.0.0.1:{server.server_port}/'
+        print(url, flush=True)
+        if args.browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

@@ -1,0 +1,427 @@
+import {
+  api,
+  button,
+  close,
+  download,
+  esc,
+  hex,
+  modal,
+  on,
+  pick,
+  stem,
+  toast,
+  $,
+  all,
+} from "./ui.js";
+const names = {
+  nucleus_info: "细胞核",
+  contour_info: "区域轮廓",
+  nucleus_diff_info: "核标记差异",
+  heatmap_info: "热图",
+};
+function heatmap(map) {
+  const h = map.length,
+    w = map[0]?.length;
+  if (!w || w * h > 32e6 || !map.every((row) => row.length === w))
+    throw Error("热图必须为规则数组且不超过 3200 万像素");
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d"),
+    im = ctx.createImageData(w, h);
+  let at = 0;
+  for (const row of map)
+    for (const p of row) {
+      if (Array.isArray(p)) {
+        im.data.set([p[0], p[1], p[2], p[3] ?? 255], at);
+      } else {
+        const t = Math.max(0, Math.min(1, p > 1 ? p / 255 : p));
+        for (let k = 0; k < 3; k++)
+          im.data[at + k] = 255 * (1.5 - Math.abs(4 * t - 3 + k));
+        im.data[at + 3] = t > 0 ? 255 : 0;
+      }
+      at += 4;
+    }
+  ctx.putImageData(im, 0, 0);
+  return canvas;
+}
+function point(p) {
+  return Array.isArray(p?.[0]) ? p[0] : p;
+}
+function typeKey(key, value) {
+  return key === "nucleus_info"
+    ? String(Math.abs(Number(value)))
+    : String(value);
+}
+export class Results {
+  layers = [];
+  groups = [];
+  raw = { properties: {} };
+  alpha = 0.48;
+  async importFile(p, key = "all", paired = false) {
+    if (
+      !confirm(
+        "PKL 有反序列化风险，仅选择实验室生成且来源可信的结果文件。继续？",
+      )
+    )
+      return;
+    let data = paired
+      ? await api("paired-result", { id: p.meta.id })
+      : await api("open", { kind: "results" });
+    if (!data) return;
+    if (key !== "all")
+      data = {
+        properties: { [key]: data.properties?.[key] },
+        [key]: data[key],
+      };
+    if (
+      this.dirty &&
+      data.nucleus_info &&
+      !confirm("替换尚未导出的细胞核修改？")
+    )
+      return;
+    this.load(data);
+    if (data.nucleus_info) this.dirty = false;
+    p.app.refresh();
+  }
+  load(raw) {
+    if (!raw?.properties) throw Error("缺少 properties");
+    const groups = [],
+      layers = [];
+    for (const [key, name] of Object.entries(names)) {
+      const data = raw[key],
+        props = raw.properties[key];
+      if (!data || !props) continue;
+      if (key === "heatmap_info") {
+        for (const [title, map] of Object.entries(data))
+          layers.push({
+            key,
+            name,
+            title,
+            map: heatmap(map),
+            step: Number(props.downsample) || 1,
+            show: !layers.some((l) => l.key === key),
+          });
+        continue;
+      }
+      const group = {
+        key,
+        data,
+        types: new Map(),
+        cells: new Map(),
+        region: key === "contour_info",
+      };
+      for (const [title, val] of Object.entries(props)) {
+        if (!Array.isArray(val.color)) throw Error("缺少图层颜色");
+        const layer = {
+          key,
+          name,
+          title,
+          color: hex(val.color),
+          show: true,
+          count: 0,
+        };
+        layers.push(layer);
+        group.types.set(
+          String(key === "nucleus_diff_info" ? title : val.type),
+          layer,
+        );
+      }
+      const count = (data.type || data.diff_array)?.length;
+      if (
+        count == null ||
+        (!group.region && data.center?.length !== count) ||
+        (data.contour && data.contour.length !== count)
+      )
+        throw Error("结果数组长度不一致");
+      group.count = count;
+      for (const t of data.type || data.diff_array) {
+        const l = group.types.get(typeKey(key, t));
+        if (l) l.count++;
+      }
+      if (!group.region)
+        data.center.forEach((q, i) => {
+          const [x, y] = point(q);
+          if (!Number.isFinite(x) || !Number.isFinite(y))
+            throw Error("细胞中心坐标无效");
+          const id = Math.floor(x / 1024) + "," + Math.floor(y / 1024);
+          if (!group.cells.has(id)) group.cells.set(id, []);
+          group.cells.get(id).push(i);
+        });
+      groups.push(group);
+    }
+    if (!layers.length) throw Error("未找到可显示的 SCP 结果图层");
+    const keys = new Set(layers.map((l) => l.key));
+    this.groups = this.groups.filter((g) => !keys.has(g.key)).concat(groups);
+    this.layers = this.layers.filter((l) => !keys.has(l.key)).concat(layers);
+    this.raw = {
+      ...this.raw,
+      ...raw,
+      properties: { ...this.raw.properties, ...raw.properties },
+    };
+  }
+  *visible(g, box) {
+    if (g.region) {
+      for (let i = 0; i < g.count; i++) yield i;
+      return;
+    }
+    const [l, t, r, b] = box.map((x) => Math.floor(x / 1024));
+    for (let j = t; j <= b; j++)
+      for (let i = l; i <= r; i++) {
+        const ids = g.cells.get(i + "," + j);
+        if (ids) yield* ids;
+      }
+  }
+  draw(ctx, f, ox, oy, w, h) {
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.scale(f, f);
+    ctx.globalAlpha = this.alpha;
+    for (const l of this.layers)
+      if (l.map && l.show)
+        ctx.drawImage(l.map, 0, 0, l.map.width * l.step, l.map.height * l.step);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1.5 / f;
+    for (const g of this.groups) {
+      if (!g.region && f < 0.08 && g.count > 20000) continue;
+      const d = g.data;
+      for (const i of this.visible(g, [
+        -ox / f - 128,
+        -oy / f - 128,
+        (w - ox) / f + 128,
+        (h - oy) / f + 128,
+      ])) {
+        const l = g.types.get(typeKey(g.key, (d.type || d.diff_array)[i]));
+        if (!l?.show) continue;
+        ctx.beginPath();
+        ctx.strokeStyle = l.color;
+        const c = d.contour?.[i];
+        if (c?.length) {
+          for (const p of c) ctx.lineTo(...point(p));
+          ctx.closePath();
+        } else if (d.center) {
+          const [x, y] = point(d.center[i]);
+          ctx.arc(x, y, 4 / f, 0, 7);
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  edit(p, x, y) {
+    const g = this.groups.find((g) => g.key === "nucleus_info");
+    if (!g) return;
+    if (g.count > 20000 && p.factor() < 0.08) return;
+    let best = Infinity,
+      idx = -1;
+    const tolerance = 12 / p.factor(),
+      radius = Math.max(128, tolerance);
+    for (const i of this.visible(g, [
+      x - radius,
+      y - radius,
+      x + radius,
+      y + radius,
+    ])) {
+      const [u, v] = point(g.data.center[i]),
+        d = Math.hypot(x - u, y - v);
+      if (g.types.get(typeKey(g.key, g.data.type[i]))?.show && d < best) {
+        const contour = g.data.contour?.[i];
+        if (contour?.length >= 3) {
+          let inside = false;
+          for (let a = 0, b = contour.length - 1; a < contour.length; b = a++) {
+            const [u, v] = point(contour[a]),
+              [m, n] = point(contour[b]);
+            if (v > y !== n > y && x < ((m - u) * (y - v)) / (n - v) + u)
+              inside = !inside;
+          }
+          if (!inside) continue;
+        } else if (d > tolerance) continue;
+        best = d;
+        idx = i;
+      }
+    }
+    if (idx < 0) return;
+    const props = this.raw.properties.nucleus_info;
+    modal(
+      "修改细胞核类别",
+      Object.values(props)
+        .map(
+          (v, i) =>
+            '<button class="wide ' +
+            (v.type == Math.abs(g.data.type[idx]) ? "on" : "") +
+            '" data-n="' +
+            i +
+            '">' +
+            esc(Object.keys(props)[i]) +
+            "</button>",
+        )
+        .join(""),
+    );
+    all("[data-n]").forEach(
+      (b, k) =>
+        (b.onclick = () => {
+          g.types.get(typeKey(g.key, g.data.type[idx])).count--;
+          const { type: replacement, color } = Object.values(props)[k];
+          g.data.type[idx] = Array.isArray(g.data.type[idx])
+            ? [-replacement]
+            : -replacement;
+          g.types.get(String(replacement)).count++;
+          const location = g.data.contour?.[idx]?.map(point),
+            type = Object.keys(props)[k],
+            r = p.rec;
+          if (location?.length >= 3)
+            r.change(() => {
+              if (!Object.hasOwn(r.cats, type))
+                Object.defineProperty(r.cats, type, {
+                  value: [...color.slice(0, 3), 255],
+                  writable: true,
+                  enumerable: true,
+                  configurable: true,
+                });
+              const mark = {
+                tool: "多边形",
+                location,
+                type,
+                color: r.cats[type],
+                nucleusIndex: idx,
+              };
+              const old = r.items.findIndex((a) => a.nucleusIndex === idx);
+              if (old >= 0) {
+                r.items[old] = mark;
+                r.sel = old;
+              } else r.sel = r.items.push(mark) - 1;
+            });
+          this.dirty = true;
+          close();
+          p.app.refresh();
+          toast("已修改，请在图层面板导出细胞核");
+        }),
+    );
+  }
+  panel(p) {
+    const grid = p.grid;
+    $("#panel").innerHTML =
+      '<div class="block"><h3>分析结果</h3><div class="row" style="margin-top:12px">' +
+      button("json", "upload", "", "导入 JSON", "line grow") +
+      button("pkl", "database", "", "导入 PKL", "line grow") +
+      '</div><p class="muted" style="margin-top:10px">可同时加载热图、区域、细胞核及差异标记。双击核中心修改分类。</p></div>' +
+      '<div class="block"><div class="row">' +
+      button("resultDir", "folder-open", "", "结果目录", "line grow") +
+      button("autoResult", "file-check-2", "", "同名 PKL", "line grow") +
+      '</div><h3 style="margin-top:12px">结果图层</h3>' +
+      this.layers
+        .map(
+          (l, i) =>
+            '<label class="field"><input type="checkbox" data-layer="' +
+            i +
+            '" ' +
+            (l.show ? "checked" : "") +
+            '><span class="grow cut">' +
+            esc(l.title) +
+            "</span><small>" +
+            l.name +
+            " " +
+            (l.count ?? "") +
+            "</small></label>",
+        )
+        .join("") +
+      (this.layers.length ? "" : '<p class="muted">暂未导入结果</p>') +
+      (this.layers.some((l) => l.map)
+        ? '<label>热图权重<input id="alpha" type="range" min="0" max="1" step=".01" value="' +
+          this.alpha +
+          '"></label>'
+        : "") +
+      (this.raw.nucleus_info
+        ? button("nexport", "download", "", "导出细胞核 PKL", "line wide")
+        : "") +
+      (this.raw.status
+        ? '<p class="muted" style="overflow-wrap:anywhere">' +
+          esc(JSON.stringify(this.raw.status)) +
+          "</p>"
+        : "") +
+      '</div><div class="block"><label><input type="checkbox" id="grid" ' +
+      (grid.show ? "checked" : "") +
+      ">图像块网格</label>" +
+      ["size", "stride", "alpha"]
+        .map(
+          (key, i) =>
+            '<label class="field">' +
+            ["边长 (px)", "步长 (px)", "不透明度"][i] +
+            '<input type="' +
+            (i === 2 ? 'range" min="0" max="1" step=".01' : 'number" min="1') +
+            '" id="g' +
+            key +
+            '" value="' +
+            grid[key] +
+            '"></label>',
+        )
+        .join("") +
+      "</div>";
+    const apply = (data) => {
+      if (data) {
+        if (
+          this.dirty &&
+          data.nucleus_info &&
+          !confirm("替换尚未导出的细胞核修改？")
+        )
+          return;
+        this.load(data);
+        if (data.nucleus_info) this.dirty = false;
+        this.panel(p);
+        p.redraw();
+      }
+    };
+    on("json", () =>
+      pick(".json", async (f) => apply(JSON.parse(await f.text()))),
+    );
+    on("pkl", () => this.importFile(p));
+    on("resultDir", async () => {
+      const s = await api("result-folder", {});
+      if (s.folder) toast("结果目录 " + s.folder);
+    });
+    on("autoResult", () => this.importFile(p, "all", true));
+    on("nexport", async () => {
+      download(
+        stem(p.meta.name) + "_nucleus.pkl",
+        await api(
+          "nuclei",
+          {
+            properties: { nucleus_info: this.raw.properties.nucleus_info },
+            nucleus_info: this.raw.nucleus_info,
+          },
+          true,
+        ),
+      );
+      this.dirty = false;
+    });
+    all("[data-layer]").forEach(
+      (b, i) =>
+        (b.onchange = () => {
+          if (this.layers[i].map && b.checked) {
+            all("[data-layer]").forEach((box, j) => {
+              if (this.layers[j].map && j !== i)
+                box.checked = this.layers[j].show = false;
+            });
+          }
+          this.layers[i].show = b.checked;
+          p.redraw();
+        }),
+    );
+    if ($("#alpha"))
+      $("#alpha").oninput = (e) => {
+        this.alpha = +e.target.value;
+        p.redraw();
+      };
+    $("#grid").onchange = (e) => {
+      grid.show = e.target.checked;
+      p.redraw();
+    };
+    for (const k of ["size", "stride", "alpha"])
+      $("#g" + k).oninput = (e) => {
+        if (e.target.value && e.target.validity.valid) {
+          grid[k] = +e.target.value;
+          p.redraw();
+        }
+      };
+  }
+}

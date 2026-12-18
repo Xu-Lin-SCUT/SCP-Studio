@@ -1,0 +1,7 @@
+openslide-python==1.4.7
+openslide-bin==4.0.1.2
+numpy==2.3.5
+pillow==12.3.0
+tifffile==2026.12.12
+psutil==7.2.2
+imagecodecs==2026.11.11

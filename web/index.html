@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>SCP Studio · 数字病理工作台</title>
+  
+  <link rel="stylesheet" href="/style.css" />
+  <body>
+    <header>
+      <div class="brand">
+        <svg width="32" height="32" viewBox="0 0 32 32">
+          <rect width="32" height="32" rx="9" fill="#00887b" />
+          <g fill="white">
+            <circle cx="13" cy="12" r="6.8" />
+            <circle cx="21" cy="20" r="4.5" />
+            <circle cx="10" cy="22" r="2.2" />
+          </g>
+          <circle cx="13" cy="12" r="3.3" fill="#00887b" />
+          <circle cx="21" cy="20" r="2.1" fill="#00887b" /></svg
+        >SCP <span>Studio</span>
+      </div>
+      <i></i>
+      <button id="library" data-i="folder-open">切片库</button
+      ><button id="open" data-i="plus">打开切片</button><button id="ssh" data-i="database">SSH 远程</button>
+      <div class="grow"></div>
+      <button id="compare" data-i="columns-2">双窗对比</button>
+      <button id="capture" data-i="camera" title="截图"></button>
+      <button id="full" data-i="maximize" title="全屏 Q"></button>
+      <button id="help" data-i="circle-help" title="操作说明"></button>
+      <i></i
+      ><button id="save" class="primary" data-i="download">导出标注</button>
+    </header>
+    <main>
+      <section id="workspace">
+        <div id="tabs"></div>
+        <div id="pairbar" hidden></div>
+        <div id="panes"></div>
+        <div id="tools" class="floating"></div>
+        <label class="floating magControl" hidden title="倍率 1×–40×"
+          ><span>40×</span
+          ><input
+            id="mag"
+            aria-label="倍率"
+            type="range"
+            min="1"
+            max="40"
+            step="1"
+          /><span>1×</span></label
+        >
+        <div id="polyActions" class="floating" hidden>
+          <span id="vertexCount"></span>
+          <button id="finishPoly" class="primary">完成 ↵</button>
+          <button id="cancelPoly">取消 Esc</button>
+        </div>
+        <div id="zoom" class="floating">
+          <button id="home" data-i="scan" title="适应窗口"></button><i></i>
+          <button id="out" data-i="minus" title="缩小"></button>
+          <button id="scale" title="快捷倍率"></button>
+          <button id="in" data-i="plus" title="放大"></button>
+        </div>
+      </section>
+      <aside>
+        <nav>
+          <button data-tab="marks" data-i="pen-tool">标注</button
+          ><button data-tab="layers" data-i="layers">图层</button
+          ><button data-tab="info" data-i="sliders-horizontal">图像</button>
+        </nav>
+        <div id="panel"></div>
+      </aside>
+    </main>
+    <footer>
+      <span id="status">正在连接</span><i></i><span id="dim"></span><i></i
+      ><span id="coords">X —　 Y —</span>
+      <div class="grow"></div>
+      <span id="saved"></span><i></i
+      ><button id="stats" data-i="activity">性能</button>
+    </footer>
+    <div id="popup" hidden></div>
+    <div id="toast" hidden></div>
+    <dialog>
+      <div class="row heading">
+        <h2></h2>
+        <div class="grow"></div>
+        <button id="close" data-i="x"></button>
+      </div>
+      <article></article>
+    </dialog>
+    <script src="/osd.min.js"></script>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
