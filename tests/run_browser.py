@@ -17,6 +17,6 @@ with tempfile.TemporaryDirectory() as scratch, server.Server(('127.0.0.1', 0), s
     env = dict(os.environ, SCP_URL=f'http://127.0.0.1:{http.server_port}/')
     env.update(TEMP=scratch, TMP=scratch)
     try:
-        subprocess.run(['node', 'tests/browser.cjs', *sys.argv[1:]], env=env, check=True)
+        subprocess.run(['node', 'tests/matrix.cjs' if '--matrix' in sys.argv else 'tests/browser.cjs', *sys.argv[1:]], env=env, check=True)
     finally:
         http.shutdown()

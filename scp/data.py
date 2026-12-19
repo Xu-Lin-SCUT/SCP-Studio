@@ -25,7 +25,7 @@ def preferences(update=None):
     with closing(sqlite3.connect(DB, timeout=8)) as con, con:
         con.execute('CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, body TEXT)')
         if update:
-            for k in ('fixed', 'tasks', 'cats'):
+            for k in ('fixed', 'tasks', 'cats', 'sshLast'):
                 if k in update:
                     con.execute('INSERT OR REPLACE INTO preferences VALUES (?,?)',
                                 (k, json.dumps(update[k], allow_nan=False)))

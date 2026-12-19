@@ -52,15 +52,16 @@ function category(app, r, old) {
       $("#catError").textContent = "此颜色已被使用，请选择另一种颜色";
       return;
     }
-    r.change(() => {
+    app.active.draw.cancel();
+    r.replaceItems(() => {
       if (old) {
         r.data.cats = Object.fromEntries(
           Object.entries(r.cats).map(([a, c]) =>
             a === old ? [k, color] : [a, c],
           ),
         );
-        r.items.forEach((a) => {
-          if (a.type === old) a.type = k;
+        r.items.forEach((a, i) => {
+          if (a.type === old) r.items[i] = { ...a, type: k, color };
         });
       } else r.cats[k] = color;
       r.cat = k;
@@ -76,24 +77,27 @@ function category(app, r, old) {
       $("#catError").textContent = "请至少保留一个类别，正在使用的类别不能删除";
       return;
     }
-    r.change(() => delete r.cats[old]);
+    app.active.draw.cancel();
+    r.replaceItems(() => delete r.cats[old]);
     remember();
     close();
   });
 }
 export function remove(r) {
   if (!r.selected) return;
-  r.change(() => {
+  r.replaceItems(() => {
     r.items.splice(r.sel, 1);
     r.sel = -1;
   });
 }
 function importMarks(app, review) {
-  const r = app.active.rec;
+  const pane = app.active, r = pane.rec;
   pick(".json", async (f) => {
     const doc = validate(JSON.parse(await f.text()), r.meta);
+    if (app.active !== pane) return toast("已切换切片，请重新导入标注");
     if (r.items.length && !confirm("覆盖当前标注？可用 Ctrl+Z 撤销。")) return;
-    r.change(() => {
+    pane.draw.cancel();
+    r.replaceItems(() => {
       Object.assign(r.data, doc);
       r.sel = -1;
       r.cat = Object.keys(doc.cats)[0];
@@ -157,8 +161,7 @@ export function marks(app) {
     r = p.rec,
     sel = r.selected;
   const cats = Object.keys(r.cats);
-  const count = new Map();
-  r.items.forEach((a) => count.set(a.type, (count.get(a.type) || 0) + 1));
+  const count = r.categoryCounts();
   const first = Math.max(0, Math.floor(Math.max(r.sel, 0) / 100) * 100);
   const rows = r.items.slice(first, first + 100);
   $("#panel").innerHTML =
@@ -319,16 +322,19 @@ export function marks(app) {
   on("nextPage", () => locate(app, first + 100));
   on("addCat", () => category(app, r));
   on("visible", () => {
+    p.draw.cancel();
     p.hidden = !p.hidden;
     app.refresh();
   });
   on("fixed", () => fixed(app));
   on("clear", () => {
-    if (r.items.length && confirm("清空这张切片的标注？"))
-      r.change(() => {
+    if (r.items.length && confirm("清空这张切片的标注？")) {
+      p.draw.cancel();
+      r.replaceItems(() => {
         r.data.items = [];
         r.sel = -1;
       });
+    }
   });
   on("delete", () => remove(r));
   on("prev", () => locate(app, r.sel - 1));
@@ -337,11 +343,15 @@ export function marks(app) {
   );
   on("note", () => {
     const v = prompt("标注描述", sel.description || "");
-    if (v !== null) r.change(() => (sel.description = v));
+    if (v !== null) r.replaceItems(() => {
+      r.items[r.sel] = { ...sel, description: v };
+    });
   });
   if (sel)
     $("#classify").onchange = (e) =>
-      r.change(() => (sel.type = cats[+e.target.value]));
+      r.replaceItems(() => {
+        r.items[r.sel] = { ...sel, type: cats[+e.target.value] };
+      });
   on("import", () => importMarks(app, false));
   on("review", () => importMarks(app, true));
 }
@@ -420,9 +430,11 @@ export function info(app) {
     const v = [+$("#m0").value, +$("#m1").value];
     if (!v.every((a) => Number.isFinite(a) && a > 0))
       return toast("请输入有效的像素尺寸");
-    r.change(() => {
+    r.replaceItems(() => {
       r.data.mpp = v;
-      for (const a of r.items) if (a.tool === tools[4]) delete a.distance;
+      r.items.forEach((a, i) => {
+        if (a.tool === tools[4]) r.items[i] = { ...a, distance: undefined };
+      });
     });
   });
 }

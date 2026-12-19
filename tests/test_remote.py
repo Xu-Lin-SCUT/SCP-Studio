@@ -13,12 +13,12 @@ class RemoteTests(unittest.TestCase):
             slide=Remote(c,str(path))
             local=Slide(path)
             for x,y in [(1,1),(4,5)]:
+                c.proc.kill()
+                c.proc.wait(timeout=5)
                 a=slide.read(12,x,y,'rgb')
                 b=local.read(12,x,y,'rgb')
                 np.testing.assert_array_equal(np.array(a),np.array(b))
             with self.assertRaises(ValueError):
                 c.call('read',str(path),key=[],offset=0,size=10)
         finally:
-            c.proc.stdin.close()
-            c.proc.wait(timeout=4)
-            c.proc.stdout.close()
+            c.close()

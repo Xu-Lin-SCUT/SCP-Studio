@@ -1,4 +1,4 @@
-import { $, esc, toast, download, stem } from "./ui.js";
+import { $, esc, toast, download, stem, hex } from "./ui.js";
 import { Drawing, drawShape } from "./marks.js";
 import { Results } from "./results.js";
 const O = OpenSeadragon;
@@ -321,11 +321,35 @@ export class Pane {
       ctx.stroke();
       ctx.restore();
     }
-    if (!this.hidden)
-      this.rec.items.forEach((a, i) => {
-        if (!(this.draw.tmp && this.tool === 5 && this.rec.sel === i))
-          drawShape(ctx, a, screen, this.rec.mpp, i === this.rec.sel);
-      });
+    if (!this.hidden) {
+      // Include handles and measurement labels extending beyond the geometry.
+      const pad = 160, colors = new Map();
+      let current;
+      ctx.save();
+      ctx.lineWidth = 1.8;
+      this.rec.forEachIn(
+        (-ox - pad) / f, (-oy - pad) / f, (w - ox + pad) / f, (h - oy + pad) / f,
+        (a, i) => {
+          const selected = i === this.rec.sel;
+          if (selected && this.draw.tmp && this.tool === 5) return;
+          if (selected || (a.tool !== "固定矩形" && a.tool !== "矩形"))
+            return drawShape(ctx, a, screen, this.rec.mpp, selected);
+          // Keep per-shape compositing and order even for overlapping rectangles.
+          if (current !== a.type) {
+            current = a.type;
+            if (!colors.has(current)) colors.set(current, hex(a.color));
+            ctx.strokeStyle = colors.get(current);
+            ctx.fillStyle = ctx.strokeStyle + "15";
+          }
+          const p = a.location[0], q = a.location[1];
+          const x = ox + p[0] * f, y = oy + p[1] * f;
+          const width = (q[0] - p[0]) * f, height = (q[1] - p[1]) * f;
+          ctx.strokeRect(x, y, width, height);
+          ctx.fillRect(x, y, width, height);
+        },
+      );
+      ctx.restore();
+    }
     if (this.draw.tmp)
       drawShape(ctx, this.draw.tmp, screen, this.rec.mpp, true, true);
     this.points.forEach((p, i) => {

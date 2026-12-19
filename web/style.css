@@ -757,3 +757,20 @@ article p {
     display: none;
   }
 }
+.retryTile:not([hidden]) {
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #803300;
+  background: #fff6dc;
+  border-color: #c77d27;
+}
+@media (max-width: 900px) {
+  header { overflow-x: auto; }
+  header button, header button.primary { padding-inline: 6px; gap: 3px; }
+  article .row { flex-wrap: wrap; }
+}
+@media (max-width: 710px) {
+  #pairbar, #tools { overflow-x: auto; max-width: 96%; }
+  #vertexCount { display:none; }
+}

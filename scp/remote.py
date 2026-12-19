@@ -9,8 +9,29 @@ import re
 import subprocess
 import threading
 from collections import OrderedDict
+from contextlib import suppress
 from functools import cached_property
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+import shlex
+
+
+def aliases(config=None):
+    """Expose only literal Host names from the current user's SSH config."""
+    config = config or Path.home()/'.ssh'/'config'
+    names = set()
+    try:
+        for line in config.read_text(encoding='utf-8-sig',errors='replace').splitlines():
+            match = re.match(r'^\s*host(?:\s*=\s*|\s+)(.*)', line, re.I)
+            if match:
+                try:
+                    names.update(name for name in shlex.split(match[1],comments=True)
+                                 if re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}',name))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return sorted(names,key=str.casefold)
+
 
 import tifffile
 from PIL import Image
@@ -20,9 +41,18 @@ from .stains import transform, profile
 WORKER = r"""
 import os,sys,json,stat
 out=sys.stdout.buffer
+def fingerprint(s):
+    if not stat.S_ISREG(s.st_mode): raise ValueError('Regular file required')
+    return [s.st_size,s.st_mtime_ns,s.st_ino]
+
 for line in sys.stdin:
  try:
     req=json.loads(line)
+    if req['op']=='home':
+        buf=json.dumps(os.path.expanduser('~')).encode()
+        out.write(str(len(buf)).encode()+b'\n'+buf)
+        out.flush()
+        continue
     p=req['path']
     if not os.path.isabs(p): raise ValueError('Absolute path required')
     if req['op']=='list':
@@ -36,21 +66,25 @@ for line in sys.stdin:
                     rows.append([e.name,d])
         buf=json.dumps(rows).encode()
     else:
-        s=os.stat(p)
-        if not stat.S_ISREG(s.st_mode): raise ValueError('Regular file required')
-        key=[s.st_size,s.st_mtime_ns,s.st_ino]
+        key=fingerprint(os.stat(p))
         if req['op']=='stat': buf=json.dumps(key).encode()
-        else:
+        elif req['op']=='read':
             if key!=req['key']: raise ValueError('Slide changed. Reopen it.')
             with open(p,'rb') as f:
+                if fingerprint(os.fstat(f.fileno()))!=key: raise ValueError('Slide changed. Reopen it.')
                 f.seek(req['offset'])
                 buf=f.read(min(req['size'],4194304))
+                if fingerprint(os.fstat(f.fileno()))!=key: raise ValueError('Slide changed. Reopen it.')
+        else: raise ValueError('Unknown operation')
     out.write(str(len(buf)).encode()+b'\n'+buf)
  except Exception as e:
     out.write(b'!'+json.dumps(str(e)).encode()+b'\n')
  out.flush()
 """
 class Connection:
+    # Two attempts should fit within the viewer’s 30 s request timeout.
+    attempt_timeout = 13
+
     def __init__(self, host, command=None):
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', host):
             raise ValueError('请输入 SSH 配置中的 Host 别名')
@@ -65,39 +99,65 @@ class Connection:
         self.proc = None
         self.total = 0
 
-    def call(self, op, path, **params):
+    def _disconnect(self):
+        p, self.proc = self.proc, None
+        if p is not None:
+            with p:
+                if p.poll() is None:
+                    p.kill()
+                # Flush may fail again when a broken pipe is closed.
+                with suppress(OSError):
+                    p.stdin.close()
+
+    def close(self):
         with self.lock:
-            if not self.proc or self.proc.poll() is not None:
-                self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            p = self.proc
-            timer = threading.Timer(25, p.kill)
-            timer.start()
-            try:
-                p.stdin.write(json.dumps(dict(op=op,path=path,**params)).encode()+b'\n')
-                p.stdin.flush()
-                line = p.stdout.readline(8192)
-                if line.startswith(b'!'):
-                    raise ValueError(json.loads(line[1:]))
-                if not line.strip().isdigit() or int(line)>4194304:
-                    raise OSError()
-                buf = p.stdout.read(int(line))
-                if len(buf)!=int(line):
-                    raise OSError()
-                self.total += len(buf)
-                return buf if op=='read' else json.loads(buf)
-            except OSError:
-                p.kill()
-                raise ValueError('SSH 连接失败或超时，请检查网络、主机指纹、免密登录和远端 python3') from None
-            finally:
-                timer.cancel()
+            self._disconnect()
+
+    def call(self, op, path, **params):
+        request = json.dumps(dict(op=op,path=path,**params)).encode()+b'\n'
+        with self.lock:
+            # All operations are read-only. Replay once with the original file key.
+            for _ in range(2):
+                try:
+                    if self.proc is None or self.proc.poll() is not None:
+                        self._disconnect()
+                        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    return self._exchange(request, op)
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                    self._disconnect()
+            raise ValueError('SSH 连接失败或超时，请检查网络、主机指纹、免密登录和远端 python3')
+
+    def _exchange(self, request, op):
+        p = self.proc
+        timer = threading.Timer(self.attempt_timeout, p.kill)
+        timer.start()
+        try:
+            p.stdin.write(request)
+            p.stdin.flush()
+            line = p.stdout.readline(8192)
+            if not line.endswith(b'\n'):
+                raise OSError()
+            if line.startswith(b'!'):
+                raise ValueError(json.loads(line[1:]))
+            if len(line)>8 or not line[:-1].isdigit() or int(line)>4194304:
+                raise OSError()
+            buf = p.stdout.read(int(line))
+            if len(buf)!=int(line):
+                raise OSError()
+            result = buf if op=='read' else json.loads(buf)
+            self.total += len(buf)
+            return result
+        finally:
+            timer.cancel()
 
 
 class Source(io.RawIOBase):
     def __init__(self, conn, path):
         self.conn, self.path = conn, path
         self.key = conn.call('stat',path)
+        self.worker = conn.proc
         self.length = self.key[0]
         self.pos = 0
         self.cache = OrderedDict()
@@ -115,17 +175,26 @@ class Source(io.RawIOBase):
         size = self.length-self.pos if size<0 else min(size,self.length-self.pos)
         if size>32<<20: raise ValueError('单次读取过大')
         out = bytearray()
+        if size>0 and self.cache and (self.worker is not self.conn.proc or
+                                     self.worker is None or self.worker.poll() is not None):
+            if self.conn.call('stat',self.path)!=self.key:
+                raise ValueError('Slide changed. Reopen it.')
+            self.worker = self.conn.proc
         while len(out)<size:
-            start = self.pos//1048576*1048576
+            pos = self.pos+len(out)
+            start = pos//1048576*1048576
             if start not in self.cache:
+                # A failed read must not leave older blocks marked as verified.
+                self.worker = None
                 buf = self.conn.call('read',self.path,key=self.key,offset=start,size=1048576)
                 if len(buf)!=min(1048576,self.length-start): raise IOError('远程数据不完整')
+                self.worker = self.conn.proc
                 self.cache[start]=buf
                 if len(self.cache)>32: self.cache.popitem(last=False)
             self.cache.move_to_end(start)
-            part = self.cache[start][self.pos-start:self.pos-start+size-len(out)]
+            part = self.cache[start][pos-start:pos-start+size-len(out)]
             out.extend(part)
-            self.pos+=len(part)
+        self.pos+=len(out)
         return bytes(out)
 
     def readinto(self, b):

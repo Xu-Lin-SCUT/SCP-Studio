@@ -17,10 +17,14 @@ export function distance([a, b], mpp) {
 }
 export function validate(raw, meta) {
   if (
-    !raw?.image_path ||
+    typeof raw?.image_path !== "string" ||
+    !raw.image_path ||
     stem(raw.image_path) !== stem(meta.name) ||
     !raw.annotation ||
-    !raw.color_and_type
+    typeof raw.annotation !== "object" ||
+    !raw.color_and_type ||
+    typeof raw.color_and_type !== "object" ||
+    Array.isArray(raw.color_and_type)
   )
     throw Error("原版标注的图像名称或字段不匹配");
   const cats = raw.color_and_type,
@@ -37,8 +41,9 @@ export function validate(raw, meta) {
   )
     throw Error("无效的分类或颜色");
   for (const a of items) {
-    const p = a.location;
+    const p = a?.location;
     if (
+      typeof a?.type !== "string" ||
       !Object.hasOwn(cats, a.type) ||
       (a.tool === tools[4] &&
         a.distance !== undefined &&
@@ -91,11 +96,23 @@ export class Record {
     return {
       image_path: this.meta.path,
       color_and_type: this.cats,
-      annotation: Object.fromEntries(this.items.map((a, i) => ["标注" + i, a])),
+      annotation: this.items.reduce((out, item, i) => {
+        out["标注" + i] = item;
+        return out;
+      }, {}),
     };
   }
-  change(fn) {
-    this.past.push(structuredClone(this.data));
+  // Controlled edits replace entire items. Other callbacks may mutate nested
+  // geometry, so give them a private copy before touching a queued revision.
+  replaceItems(fn) {
+    this.change(fn, true);
+  }
+  change(fn, replaceOnly = false) {
+    const previous = this.data;
+    this.data = replaceOnly
+      ? { ...previous, items: previous.items.slice(), cats: { ...previous.cats } }
+      : structuredClone(previous);
+    this.past.push(previous);
     if (this.past.length > 50) this.past.shift();
     this.future = [];
     fn();
@@ -113,14 +130,17 @@ export class Record {
   save() {
     if (!Object.hasOwn(this.cats, this.cat))
       this.cat = Object.keys(this.cats)[0];
-    for (const a of this.items) {
-      a.color = this.cats[a.type];
-      if (a.tool === tools[4] && this.calibrated && a.distance == null)
-        a.distance = distance(a.location, this.mpp);
+    this.bounds = this.counts = null;
+    const { items, cats, mpp } = this.data;
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i], color = cats[a.type];
+      if (a.tool === tools[4] && a.distance == null && this.calibrated)
+        items[i] = { ...a, color, distance: distance(a.location, mpp) };
+      else if (a.color !== color) items[i] = { ...a, color };
     }
     this.pending++;
     this.update();
-    const doc = structuredClone(this.data);
+    const doc = this.data;
     this.queue = this.queue.then(async () => {
       try {
         const saved = await api("draft", {
@@ -138,6 +158,41 @@ export class Record {
         this.update(true);
       }
     });
+  }
+  categoryCounts() {
+    if (!this.counts) {
+      const counts = new Map();
+      for (const a of this.items)
+        counts.set(a.type, (counts.get(a.type) || 0) + 1);
+      this.counts = counts;
+    }
+    return this.counts;
+  }
+  // Flat bounds preserve paint order and work for shapes spanning the viewport.
+  forEachIn(left, top, right, bottom, visit) {
+    const items = this.items;
+    if (!this.bounds) {
+      const b = this.bounds = new Float64Array(items.length * 4);
+      for (let i = 0; i < items.length; i++) {
+        const q = items[i].location;
+        let x = q[0][0], y = q[0][1], r = x, d = y;
+        for (let j = 1; j < q.length; j++) {
+          x = Math.min(x, q[j][0]);
+          y = Math.min(y, q[j][1]);
+          r = Math.max(r, q[j][0]);
+          d = Math.max(d, q[j][1]);
+        }
+        const k = i * 4;
+        b[k] = x;
+        b[k + 1] = y;
+        b[k + 2] = r;
+        b[k + 3] = d;
+      }
+    }
+    const b = this.bounds;
+    for (let k = 0; k < b.length; k += 4)
+      if (b[k] <= right && b[k + 1] <= bottom && b[k + 2] >= left && b[k + 3] >= top)
+        visit(items[k / 4], k / 4);
   }
 }
 
@@ -210,7 +265,9 @@ export class Drawing {
     c.onpointerdown = (e) => this.start(e);
     c.onpointermove = (e) => this.move(e);
     c.onpointerup = (e) => this.end(e);
-    c.onpointercancel = () => this.cancel();
+    c.onpointercancel = (e) => {
+      if (e.pointerId === this.pointerId) this.cancel();
+    };
     c.onwheel = (e) => {
       e.preventDefault();
       pane.zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.offsetX, e.offsetY);
@@ -230,6 +287,7 @@ export class Drawing {
     this.commit();
   }
   cancel() {
+    this.pointerId = null;
     this.tmp = null;
     this.progress();
     this.drag = false;
@@ -243,7 +301,7 @@ export class Drawing {
     ];
   }
   start(e) {
-    if (e.button || !this.p.ready) return;
+    if (e.button || !this.p.ready || this.drag || !this.p.tool) return;
     const { tool, rec } = this.p,
       p = this.point(e);
     if (tool === 4 && !rec.calibrated) {
@@ -251,29 +309,31 @@ export class Drawing {
       return;
     }
     this.p.canvas.setPointerCapture(e.pointerId);
+    this.pointerId = e.pointerId;
     if (tool === 5) {
       if (this.p.hidden) return toast("请先显示标注再修改");
       const limit = 10 / this.p.factor();
       let idx = -1,
         closest = limit;
       this.handle = -1;
-      for (let i = rec.items.length - 1; i >= 0; i--) {
-        const a = rec.items[i],
-          q = a.location;
+      const [x, y] = p;
+      rec.forEachIn(x-limit, y-limit, x+limit, y+limit, (a, i) => {
+        const q = a.location;
+        if (this.handle < 0 && contains(p, a, limit)) idx = i;
         for (let j = 0; j < (a.tool === tools[1] ? 1 : q.length); j++) {
           const d = distance([p, q[j]], [1, 1]);
-          if (d < closest) {
+          if (d < closest || (d === closest && d < limit && idx !== i)) {
             closest = d;
             idx = i;
             this.handle = j;
           }
         }
-      }
-      if (idx < 0) idx = rec.items.findLastIndex((a) => contains(p, a, limit));
+      });
       rec.sel = idx;
       rec.update();
       if (idx < 0 || this.handle < 0) return;
       this.tmp = structuredClone(rec.selected);
+      this.editTarget = rec.selected;
     } else if (tool === 3 && this.tmp) {
       let q = this.tmp.location;
       if (q.length >= 4 && distance([p,q[0]],[1,1])*this.p.factor() <= 12)
@@ -299,7 +359,7 @@ export class Drawing {
     this.move(e);
   }
   move(e) {
-    if (!this.tmp) return;
+    if (!this.tmp || (this.drag && e.pointerId !== this.pointerId)) return;
     const { tool } = this.p,
       p = this.point(e),
       q = this.tmp.location;
@@ -322,7 +382,7 @@ export class Drawing {
     this.p.redraw();
   }
   end(e) {
-    if (!this.drag || !this.tmp || e.button) return;
+    if (!this.drag || !this.tmp || e.button || e.pointerId !== this.pointerId) return;
     this.move(e);
     this.drag = false;
     if (this.p.tool !== 3) this.commit();
@@ -331,7 +391,9 @@ export class Drawing {
     const { rec, tool, meta } = this.p,
       a = this.tmp,
       q = a.location;
+    if (tool === 5 && this.editTarget !== rec.selected) return this.cancel();
     this.cancel();
+    if (!Object.hasOwn(rec.cats, a.type)) return toast("类别已变更，请重新绘制");
     if (
       a.tool === tools[3] &&
       Math.abs(
@@ -352,7 +414,7 @@ export class Drawing {
     if (a.tool === tools[4] && (!rec.calibrated || distance(q, rec.mpp) <= 10))
       return toast("请先校准，测量长度需大于 10 μm");
     if (a.tool === tools[4]) a.distance = distance(q, rec.mpp);
-    rec.change(() => {
+    rec.replaceItems(() => {
       if (tool === 5) rec.items[rec.sel] = a;
       else rec.sel = rec.items.push(a) - 1;
     });

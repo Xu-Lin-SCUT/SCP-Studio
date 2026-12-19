@@ -1,5 +1,7 @@
 """Loopback-only, local workstation HTTP service. No external file URLs or uploads."""
 import argparse
+import os
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -19,10 +21,36 @@ from scp.slides import Store, EXT
 
 WEB = ROOT/'web'
 store = Store()
-from scp.remote import Connection, Remote
+from scp.remote import Connection, Remote, aliases
 remote_lock = threading.Lock()
 connections = {}
-remote = {}
+remote = OrderedDict()
+remote_paths = {}
+startup = None
+
+
+def remember_remote(slide):
+    with remote_lock:
+        remote_paths[slide.id] = (slide.src.conn, slide.src.path)
+        remote[slide.id] = slide
+        remote.move_to_end(slide.id)
+        while len(remote) > 4:
+            remote.popitem(last=False)
+
+
+def get_remote(key):
+    with remote_lock:
+        if key in remote:
+            remote.move_to_end(key)
+            return remote[key]
+        if key not in remote_paths:
+            return None
+        conn, path = remote_paths[key]
+    slide = Remote(conn, path)
+    if slide.id != key:
+        raise ValueError('远程切片已变化，请重新打开')
+    remember_remote(slide)
+    return slide
 folder = ROOT/'slides'
 result_folder = None
 test_tiles = None
@@ -70,7 +98,7 @@ def library():
                 history.append(dict(name=p.name, id=store.add(p), size=p.stat().st_size))
         except OSError:
             continue
-    return dict(files=files, folder=str(folder), preferences=preferences(), history=history)
+    return dict(startup=startup, files=files, folder=str(folder), preferences=preferences(), history=history)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -120,9 +148,11 @@ class Handler(BaseHTTPRequestHandler):
                 m = np.load(io.BytesIO(raw), allow_pickle=False)
                 return self.send_data(register(dict(matrix=m)))
             data = json.loads(raw)
+            if path == '/api/ssh/options':
+                return self.send_data(dict(hosts=aliases(), last=preferences().get('sshLast')))
             if path in ('/api/ssh/list','/api/ssh/open'):
                 host, target = data['host'], data['path']
-                if test_tiles is not None or not target.startswith('/') or len(target)>4096:
+                if test_tiles is not None or (target and not target.startswith('/')) or len(target)>4096:
                     raise ValueError('请输入服务器绝对路径')
                 with remote_lock:
                     if host not in connections:
@@ -131,12 +161,14 @@ class Handler(BaseHTTPRequestHandler):
                         connections[host]=Connection(host)
                     conn=connections[host]
                 if path.endswith('/list'):
-                    return self.send_data(conn.call('list', target))
+                    target = target or conn.call('home','')
+                    rows = conn.call('list', target)
+                    return self.send_data(dict(path=target, rows=rows))
+                if not target:
+                    raise ValueError('请选择文件或填写完整路径')
                 slide=Remote(conn,target)
-                with remote_lock:
-                    if len(remote)>=8 and slide.id not in remote:
-                        raise ValueError('本次已打开 8 张远程切片，请重启释放缓存')
-                    remote[slide.id]=slide
+                remember_remote(slide)
+                preferences({'sshLast':dict(host=host,path=target.rsplit('/',1)[0] or '/')})
                 return self.send_data(slide.info())
             if path == '/api/preferences':
                 return self.send_data(preferences(data))
@@ -171,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(matrix_file(data), 'application/octet-stream')
             if path == '/api/nuclei':
                 return self.send_data(nuclei_file(data), 'application/octet-stream')
-            if path == '/api/draft' and (data['id'] in store.paths or data['id'] in remote):
+            if path == '/api/draft' and (data['id'] in store.paths or data['id'] in remote_paths):
                 return self.send_data(draft(data['id'], data))
         elif path == '/api/library':
             return self.send_data(library())
@@ -181,8 +213,9 @@ class Handler(BaseHTTPRequestHandler):
                                        bytes=store.bytes, hits=store.hits, misses=store.misses))
         elif path.startswith('/api/slide/'):
             key = path.split('/')[-1]
-            if key in remote:
-                return self.send_data(dict(**remote[key].info(), **draft(key)))
+            source = get_remote(key)
+            if source:
+                return self.send_data(dict(**source.info(), **draft(key)))
             info = store.get(key).info()
             recent(info['path'])
             return self.send_data(dict(**info, **draft(key)))
@@ -195,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
                     test_tiles['rejected'].append(coords)
                     raise ValueError('未缓存原片范围')
             mode = parse_qs(url.query).get('mode', ['rgb'])[0]
-            buf = store.tile(key, int(z), int(x), int(y), mode, remote.get(key))
+            buf = store.tile(key, int(z), int(x), int(y), mode, get_remote(key))
             return self.send_data(buf, 'image/jpeg', cache=True)
         elif path == '/' or path.count('/') == 1:
             file = WEB/(path.strip('/') or 'index.html')
@@ -237,13 +270,20 @@ if __name__ == '__main__':
     parser.add_argument('--ui-check', action='store_true')
     parser.add_argument('--folder', type=Path, default=folder)
     args = parser.parse_args()
-    if args.folder == folder: folder.mkdir(exist_ok=True)
+    if args.folder == folder:
+        folder.mkdir(exist_ok=True)
     folder = args.folder.resolve(strict=True)
+    if os.getenv('SCP_OPEN_FILE') and not args.ui_check and not args.real_test:
+        try:
+            startup = store.add(os.environ['SCP_OPEN_FILE'])
+        except (OSError, ValueError):
+            startup = 'unsupported'
     if args.real_test:
         use_public_test()
     if args.ui_check:
         import tempfile
         import scp.data
+        (ROOT/'.local').mkdir(exist_ok=True)
         scratch=tempfile.TemporaryDirectory(dir=ROOT/'.local')
         scp.data.DB=Path(scratch.name)/'test.sqlite3'
     if args.browser and args.port:

@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>SCP Studio · 快速开始</title>
+<style>body{font:17px/1.8 "Microsoft YaHei",sans-serif;margin:6vh auto;padding:0 22px;max-width:760px;background:#f1f6f6;color:#143534}section{background:white;border-radius:14px;padding:8px 26px;margin:16px 0}h2,b{color:#00776b}h2{font-size:20px}kbd{background:#e0f1ed;padding:3px 6px;border-radius:4px}</style>
+<h1>SCP Studio　快速开始</h1>
+<p>Windows x64 · 0.3.1 RC2 · 科研试用</p>
+<section><h2>01　解压，双击，开始阅片</h2><p>右键 ZIP → 全部解压到可写文件夹 → 双击 <b>SCP Studio.exe</b>。保留旁边的 SCP-Web 文件夹。无需安装 Python 或 Node。首次打开会显示 <a href="https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/">OpenSlide 公开 CMU 样本</a>。</p>
+<p>点「打开切片」选文件，或直接把单张玻片拖到启动器图标。滚轮缩放，左键平移。若 WebView2 启动失败，客户端会尝试打开系统默认浏览器。请保留服务窗口。浏览器未打开时，可复制窗口里的本机地址到 Edge。</p></section>
+<section><h2>02　SSH 远程（可选）</h2><p>使用已验证的 Windows OpenSSH 密钥连接。点「SSH 远程」，选择已有别名，留空路径点「浏览目录」。可按文件名筛选，也可粘贴绝对路径按回车。成功打开后会在本机记住服务器别名和上次目录。仅支持部分平铺彩色 SVS/TIFF，远端需 python3。请遵守所在单位的访问规定。</p><p>网络中断后，读取会自动重试一次。恢复联网后若仍有空白，点「图块不完整 · 重新加载」。如果远端文件已更换，请先导出标注，再重新打开并确认切片和标注对应。</p></section>
+<section><h2>03　标注与导出</h2><p>选类别和绘图工具。多边形可单点或长按描边。松手停止加点，三个点后按 <kbd>Enter</kbd> 完成，<kbd>Esc</kbd> 放弃，手形工具恢复平移。修改类别、隐藏或清空前请先完成当前轮廓。</p><p>草稿留在本机。用 <kbd>Ctrl+S</kbd> 导出 JSON，细胞核修改需在图层另存。更新软件或移动玻片前先导出。不要把使用过的程序目录分享给其他人。</p></section><section><h2>04　本机复测范围</h2><p>新版客户端在本机完成 20 分钟、257 轮缩放和拖动测试，期间关片重开 52 次。Edge 已验证 10 万条矩形标注的翻页、删除、撤销和重开，以及模拟图块断网后的恢复。大批修改后请等到显示「已保存」再关闭。高顶点数多边形可能更慢。不同分辨率在同一台电脑上模拟，尚未覆盖其他实体电脑。</p></section></html>

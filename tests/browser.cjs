@@ -34,7 +34,7 @@ const url = process.env.SCP_URL || "http://127.0.0.1:18763/";
     }
     if (!process.argv.includes("--bench")) {
       await p.goto(url);
-      await p.waitForTimeout(1800);
+      await p.waitForFunction(() => document.querySelector(".navigatorBox img")?.naturalWidth > 0,null,{timeout:30000});
       console.log(await p.locator("body").innerText());
       await p.screenshot({ path: "tests/workspace.png" });
     }

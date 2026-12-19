@@ -28,6 +28,23 @@ const identity = [
   [0, 0, 1],
 ];
 const tabNames = ["marks", "layers", "info"];
+function createPane(app, record) {
+  const pane = new Pane(app, record);
+  if (!record.meta.remote) return pane;
+  const retry = document.createElement("button");
+  retry.className = "retryTile floating";
+  retry.textContent = "图块不完整 · 重新加载";
+  retry.hidden = true;
+  pane.root.append(retry);
+  pane.v.addHandler("tile-load-failed", () => { retry.hidden = false; });
+  const thumbnail = pane.nav.querySelector("img");
+  thumbnail.onerror = () => { retry.hidden = false; };
+  retry.onclick = () => {
+    retry.hidden = true;
+    pane.load(pane.mode);
+  };
+  return pane;
+}
 const app = {
   docs: new Map(),
   sessions: [],
@@ -59,25 +76,36 @@ const app = {
   saveTasks() {
     api("preferences", { tasks: this.tasks });
   },
+  pruneDocs() {
+    const used = new Set(this.sessions.flatMap(s => [s.left.meta.id,s.right?.meta.id]));
+    for (const [id,record] of this.docs)
+      if (!used.has(id) && !record.pending && !record.error) this.docs.delete(id);
+  },
   async open(id, pair = false) {
     if (!id) return;
+    const main = this.current;
+    const request = this.openRequest = Symbol();
     let r = this.docs.get(id);
     if (!r) {
       const meta = await api("slide/" + id);
+      if (request !== this.openRequest || (pair && main !== this.current)) return;
       r = new Record(meta, (only) => this.refresh(only), this.categories);
       this.docs.set(id, r);
     }
     if (pair && this.main) {
       if (
-        this.side?.results.dirty &&
-        !confirm("有未导出的细胞核修改，确定更换副图？")
-      )
+        this.side && (this.side.results.dirty || this.side.rec.pending || this.side.rec.error) &&
+        !confirm("副图存在未保存数据，确定更换？")
+      ) {
+        this.pruneDocs();
         return;
+      }
       this.side?.destroy();
       this.current.link = null;
       this.current.match = false;
       this.current.hide = false;
-      this.current.right = new Pane(this, r);
+      this.current.right = createPane(this, r);
+      this.pruneDocs();
       this.main.points = [];
       this.main.setTool(0);
       this.focus(this.main);
@@ -85,7 +113,7 @@ const app = {
     } else {
       let session = this.sessions.find((s) => s.left.rec === r);
       if (!session) {
-        session = { left: new Pane(this, r) };
+        session = { left: createPane(this, r) };
         this.sessions.push(session);
       }
       this.switch(session);
@@ -223,6 +251,7 @@ const app = {
     modal(
       pair ? "选择对比切片" : "切片库",
       '<div class="row">' +
+        button("librarySSH","database","","SSH 远程","line") +
         button("folder", "folder-open", "", "更换目录", "line") +
         button("browse", "plus", "", "打开文件", "primary") +
         button("reload", "refresh-cw", "刷新") +
@@ -231,6 +260,7 @@ const app = {
         button("saveTasks", "download", "", "导出进度") +
         "</div><small>支持原版已标注 / 待标注 JSON。双击文件打开。</small>",
     );
+    on("librarySSH", () => remoteBrowser(this));
     $("#dir").insertAdjacentHTML(
       "beforebegin",
       '<div class="row"><button id="currentFolder">当前目录</button><button id="history">最近打开</button></div>',
@@ -637,6 +667,15 @@ async function start() {
   app.tasks = pref.tasks || {};
   app.fixed = pref.fixed || [512, 512];
   app.categories = pref.cats;
+  if (!testing && lib.startup) {
+    try {
+      if (lib.startup === "unsupported") throw Error("无法读取拖入的文件，请检查格式和路径");
+      return await app.open(lib.startup);
+    } catch (e) {
+      toast(e.message);
+      return app.library();
+    }
+  }
   if (!file) return app.library();
   const start = performance.now();
   await app.open(file.id);

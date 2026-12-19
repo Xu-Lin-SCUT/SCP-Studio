@@ -6,7 +6,7 @@ const fs = require("node:fs"),
 const sleep = (t) => new Promise((r) => setTimeout(r, t));
 (async () => {
   const dir = fs.mkdtempSync(path.resolve(".local/ui-"));
-  const child = spawn(path.resolve("desktop/SCP-Studio.exe"), ["--ui-check"], {
+  const child = spawn(path.resolve(process.env.SCP_TEST_EXE || "desktop/SCP-Studio.exe"), ["--ui-check"], {
     env: {
       ...process.env,
       WEBVIEW2_USER_DATA_FOLDER: dir,
@@ -35,7 +35,8 @@ const sleep = (t) => new Promise((r) => setTimeout(r, t));
       await sleep(200);
     }
     if (!page) throw Error("SCP test page unavailable");
-    await require("./interactions.cjs")(page, true);
+    if (process.argv.includes("--soak")) await require("./soak.cjs")(page, child.pid);
+    else await require("./interactions.cjs")(page, true);
   } catch (err) {
     console.error(err);
     process.exitCode = 1;
