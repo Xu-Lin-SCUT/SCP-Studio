@@ -4,9 +4,9 @@ Windows 数字病理科研阅片工具。支持本机阅片、SSH 分段读取�
 
 ## Windows x64 免安装版
 
-[下载 0.3.1 RC2 压缩包](https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc2/SCP-Studio-Windows-x64-0.3.1-rc2.zip)
+[下载 0.3.1 RC3 压缩包](https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc3/SCP-Studio-Windows-x64-0.3.1-rc3.zip)
 
-完整解压后双击 SCP Studio.exe，保留旁边的 SCP-Web 文件夹。随包提供快速开始指南和 OpenSlide 公开示例 CMU-1-Small-Region.svs。远程阅片需要个人 SSH 配置。候选版仅供科研试用，更新前请先导出标注。
+完整解压后双击 SCP Studio.exe，保留旁边的 SCP-Web 文件夹。随包提供快速开始指南和 OpenSlide 公开示例 CMU-1-Small-Region.svs。远程阅片需要个人 SSH 配置。支持本机和 SSH 打开 JPG、PNG、BMP、WebP 和普通 TIFF。普通图片可能需要传输完整文件，解码受可用内存及解码器安全限制。候选版仅供科研试用，更新前请先导出标注。
 
 ## 开发启动
 

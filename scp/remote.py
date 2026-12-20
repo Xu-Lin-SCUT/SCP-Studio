@@ -35,7 +35,7 @@ def aliases(config=None):
 
 import tifffile
 from PIL import Image
-from .slides import TILE, number
+from .slides import TILE, number, Raster, RASTER_EXT
 from .stains import transform, profile
 
 WORKER = r"""
@@ -62,7 +62,7 @@ for line in sys.stdin:
                 if i>=5000: raise ValueError('Directory too large. Enter a subdirectory or file directly.')
                 if e.is_symlink(): continue
                 d=e.is_dir()
-                if d or e.name.lower().endswith(('.svs','.tif','.tiff','.bif')):
+                if d or e.name.lower().endswith(('.svs','.tif','.tiff','.bif','.png','.jpg','.jpeg','.bmp','.webp')):
                     rows.append([e.name,d])
         buf=json.dumps(rows).encode()
     else:
@@ -203,11 +203,56 @@ class Source(io.RawIOBase):
         return len(part)
 
 
+class RasterStream:
+    """File interface for Pillow. WebP calls read() for the entire stream."""
+    def __init__(self, src):
+        self.src = src
+        self.path = src.path
+        self.seek, self.tell = src.seek, src.tell
+
+    def read(self, size=-1):
+        left = self.src.length-self.tell()
+        size = left if size < 0 else min(size,left)
+        if size <= 0:
+            return b''
+        if size <= 32 << 20:
+            return self.src.read(size)
+        Raster.check_memory(size*3)
+        output = io.BytesIO()
+        while size:
+            chunk = self.src.read(min(size, 4 << 20))
+            output.write(chunk)
+            size -= len(chunk)
+        return output.getvalue()
+
+    def readline(self):
+        return self.src.readline()
+
+    def close(self):
+        pass  # Source belongs to Remote.
+
+
 class Remote:
+    raster = None
+
+    def _ordinary(self):
+        self.src.seek(0)
+        self.raster = Raster(RasterStream(self.src),self.src.length)
+        if self.src.conn.call('stat',self.src.path) != self.src.key:
+            raise ValueError('远程图片已变化，请重新打开')
+        self.src.cache.clear()
+        self.w, self.h = self.raster.w, self.raster.h
+        self.levels = self.raster.images
+        self.maxlevel = self.raster.max_level
+        self.desc = ''
+
     def __init__(self, conn, path):
         self.src = Source(conn,path)
         self.lock = threading.RLock()
         self.id = hashlib.sha256(json.dumps([conn.host,path,self.src.key]).encode()).hexdigest()[:24]
+        if PurePosixPath(path).suffix.lower() in RASTER_EXT:
+            self._ordinary()
+            return
         self.tf = tifffile.TiffFile(self.src,name=PurePosixPath(path).name)
         first = self.tf.pages[0]
         self.w,self.h = first.imagewidth,first.imagelength
@@ -218,6 +263,11 @@ class Remote:
                 and p.imagewidth<=self.w and abs(p.imagelength-self.h*p.imagewidth/self.w)<4
                 and p.tags.valueof(274,1)==1):
                 self.levels.append(p)
+        if (PurePosixPath(path).suffix.lower() in ('.tif','.tiff')
+                and len(self.tf.pages)==1 and not first.pages
+                and (first not in self.levels or self.w*self.h>16777216)):
+            self._ordinary()
+            return
         if first not in self.levels:
             raise ValueError('远程仅支持平铺 8 位 RGB / JPEG SVS、TIFF')
         if min(p.imagewidth*p.imagelength for p in self.levels)>16777216:
@@ -232,7 +282,7 @@ class Remote:
         path=self.src.path
         return dict(id=self.id,name=PurePosixPath(path).name,path=path,remote=True,
             width=self.w,height=self.h,size=self.src.length,levels=len(self.levels),
-            channels=0,mpp=[prop('MPP')]*2,power=prop('AppMag'),vendor='SSH · TIFF',
+            channels=0,mpp=[prop('MPP')]*2,power=prop('AppMag'),vendor='SSH · '+(self.raster.format if self.raster else 'TIFF'),
             maxLevel=self.maxlevel,tile=TILE)
 
     @cached_property
@@ -240,6 +290,9 @@ class Remote:
         return profile(self.read(min(9,self.maxlevel),0,0,'rgb'))
 
     def read(self,z,x,y,mode):
+        if self.raster is not None:
+            im = self.raster.tile(z,x,y)
+            return im if mode=='rgb' else transform(im,mode,self.basis)
         if not 0<=z<=self.maxlevel or min(x,y)<0: raise ValueError('无效坐标')
         step=2**(self.maxlevel-z)
         a,b=x*TILE,y*TILE

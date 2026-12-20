@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from threading import RLock, BoundedSemaphore
 
+import psutil
 import numpy as np
 import imagecodecs
 import openslide
@@ -37,7 +38,70 @@ def identity(path):
     return sha256(f'{path}:{s.st_size}:{s.st_mtime_ns}'.encode()).hexdigest()[:24]
 
 
+# Ordinary images have no random-access pyramid. Decode once, then serve
+# exact 2x reductions. Serialize opens so memory estimates do not race.
+raster_lock = RLock()
+RASTER_EXT = ('.jpg', '.jpeg', '.png', '.bmp', '.webp')
+
+
+class Raster:
+    def __init__(self, source, length):
+        with raster_lock:
+            try:
+                # WebP needs the compressed stream in memory before Image.open returns.
+                if str(getattr(source, 'path', source)).lower().endswith('.webp'):
+                    self.check_memory(length * 3)
+                image = Image.open(source, formats=['JPEG','PNG','BMP','WEBP','TIFF'])
+            except UnidentifiedImageError:
+                raise ValueError('无法识别图片编码，请确认文件完整') from None
+            except Image.DecompressionBombError:
+                raise ValueError('图片超出解码器安全范围，请转换为分块金字塔 TIFF') from None
+            try:
+                pixels = image.width * image.height
+                self.check_memory(pixels * (6 if image.mode == 'RGB' and 'transparency' not in image.info and image.format != 'WEBP' else 12))
+                image.load()
+                self.format = image.format
+                self.w, self.h = image.size
+                self.max_level = (max(image.size)-1).bit_length()
+                if 'A' in image.getbands() or 'transparency' in image.info:
+                    rgb = Image.new('RGB',image.size,'white')
+                    # Composite in strips to avoid allocating another full RGBA buffer.
+                    for y in range(0,image.height,256):
+                        strip = image.crop((0,y,image.width,min(image.height,y+256))).convert('RGBA')
+                        rgb.paste(strip,(0,y),strip.getchannel('A'))
+                    self.images = [rgb]
+                else:
+                    self.images = [image if image.mode == 'RGB' else image.convert('RGB')]
+                # Keep the original geometry, including odd-sized right/bottom edges.
+                while max(self.images[-1].size) > TILE:
+                    self.images.append(self.images[-1].reduce(2))
+            except Exception:
+                image.close()
+                raise
+            if self.images[0] is not image:
+                image.close()
+
+    @staticmethod
+    def check_memory(needed):
+        if needed > psutil.virtual_memory().available * 0.7:
+            raise ValueError('当前可用内存不足，请关闭其他大图或转换为分块金字塔 TIFF')
+
+    def tile(self, z, x, y):
+        if not 0 <= z <= self.max_level or min(x, y) < 0:
+            raise ValueError('无效坐标')
+        depth = self.max_level - z
+        index = min(depth, len(self.images)-1)
+        im = self.images[index]
+        left, top = x*TILE, y*TILE
+        if left >= im.width or top >= im.height:
+            raise ValueError('视野越界')
+        if depth > index:
+            return im.reduce(1 << (depth-index))
+        return im.crop((left, top, min(left+TILE,im.width), min(top+TILE,im.height)))
+
+
 class Slide:
+    raster = None
     channels = 0
 
     def __init__(self, path):
@@ -46,14 +110,8 @@ class Slide:
             self.reader = openslide.OpenSlide(path)
             self.reader.set_cache(native_cache)
         except openslide.OpenSlideUnsupportedFormatError:
-            try:
-                image = Image.open(path)
-            except UnidentifiedImageError:
-                raise ValueError(f'无法识别 {path.suffix} 的编码，请确认配套文件完整或转换为金字塔 TIFF') from None
-            with image:
-                if image.width*image.height > MAX_READ:
-                    raise ValueError('该文件没有可用金字塔，请先转换为分块金字塔 BigTIFF')
-                self.reader = openslide.ImageSlide(image.convert('RGB'))
+            self._ordinary(path)
+            return
         self.w, self.h = self.reader.dimensions
         self.dz = DeepZoomGenerator(self.reader, tile_size=TILE, overlap=0)
         self.levels = self.reader.level_count
@@ -67,7 +125,18 @@ class Slide:
         for z in range(self.max_level+1):
             _, _, (w, h) = self.dz.get_tile_coordinates(z, (0, 0))
             if w*h > MAX_READ:
+                if path.suffix.lower() in ('.tif', '.tiff') and self.levels == 1:
+                    self.reader.close()
+                    self._ordinary(path)
+                    return
                 raise ValueError('此切片的金字塔缺层，单块解码过大，请先补齐金字塔')
+
+    def _ordinary(self, path):
+        self.raster = Raster(path, path.stat().st_size)
+        self.w, self.h = self.raster.w, self.raster.h
+        self.levels = len(self.raster.images)
+        self.max_level = self.raster.max_level
+        self.vendor, self.mpp, self.power = 'Image', [None,None], None
 
     def info(self):
         return dict(id=identity(self.path), name=self.path.name, path=str(self.path),
@@ -77,7 +146,7 @@ class Slide:
 
     @cached_property
     def basis(self):
-        return profile(self.dz.get_tile(min(self.max_level, 9), (0, 0)))
+        return profile(self._base_tile(min(self.max_level, 9), 0, 0))
 
     def _ndpi_preview(self, size):
         """Fast path for an ordinary 8-bit JPEG overview stored as a single strip.
@@ -117,6 +186,8 @@ class Slide:
             return None
 
     def _base_tile(self,z,x,y):
+        if self.raster is not None:
+            return self.raster.tile(z,x,y)
         # NDPI stores long JPEG strips. Decode the shared low-resolution view once,
         # instead of repeating full-width strip reads for each overview tile.
         if self.vendor != 'hamamatsu' or self.max_level < 14 or z > 11:

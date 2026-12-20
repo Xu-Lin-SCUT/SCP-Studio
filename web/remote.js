@@ -11,7 +11,7 @@ export async function remoteBrowser(app) {
       ${button("fileSSH","","","直接打开文件","line")}
     </div>
     ${app.main ? '<p><label><input type="checkbox" id="asPair"> 作为双窗副图打开</label></p>' : ""}
-    <p id="notice" role="status">支持 8 位彩色平铺 SVS、TIFF 金字塔。按需读取，本机解码。</p>
+    <p id="notice" role="status">平铺彩色 SVS、TIFF 金字塔按需读取。JPG、PNG、BMP、WebP 和普通 TIFF 在本机解码，可能需要传完整张图片。</p>
     <input id="filterSSH" class="wide" placeholder="筛选当前目录" hidden><div id="entries"></div>`);
   const alias = $("#alias"), target = $("#remotePath"), note = $("#notice"),
     list = $("#entries"), pair = $("#asPair");
@@ -35,7 +35,7 @@ export async function remoteBrowser(app) {
     const buttons = [alias,target,$("#listSSH"),$("#fileSSH"),pair].filter(Boolean);
     buttons.forEach(b => b.disabled = true);
     target.value = value;
-    note.textContent = file ? "正在读取切片索引…" : "正在连接…";
+    note.textContent = file ? "正在读取文件，大图首次打开可能需要一些时间…" : "正在连接…";
     $("#filterSSH").hidden = true;
     list.replaceChildren();
     try {
@@ -49,7 +49,7 @@ export async function remoteBrowser(app) {
         if (note.isConnected) close();
         return;
       }
-      note.textContent = result.rows.length + " 项 · 点击目录进入，点击切片打开";
+      note.textContent = result.rows.length + " 项 · 点击目录进入，点击文件打开";
       const base = value.replace(/\/+$/, "");
       const search = $("#filterSSH");
       search.hidden = false;
@@ -76,7 +76,7 @@ export async function remoteBrowser(app) {
     }
   }
   target.onkeydown = alias.onkeydown = e => {
-    if (e.key === "Enter" && !e.isComposing) request(/\.(svs|tiff?|bif)$/i.test(target.value.trim()));
+    if (e.key === "Enter" && !e.isComposing) request(/\.(svs|tiff?|bif|jpe?g|png|bmp|webp)$/i.test(target.value.trim()));
   };
   $("#listSSH").onclick = () => request(false);
   $("#fileSSH").onclick = () => request(true);
