@@ -21,6 +21,7 @@ from scp.slides import Store, EXT
 
 WEB = ROOT/'web'
 store = Store()
+from scp.staging import NeedsCopy
 from scp.remote import Connection, Remote, aliases
 remote_lock = threading.Lock()
 connections = {}
@@ -34,8 +35,10 @@ def remember_remote(slide):
         remote_paths[slide.id] = (slide.src.conn, slide.src.path)
         remote[slide.id] = slide
         remote.move_to_end(slide.id)
-        while len(remote) > 4:
-            remote.popitem(last=False)
+        # Keep approved temporary files until their owning tab is released.
+        ordinary = [k for k,r in remote.items() if not getattr(r,'staged',None)]
+        for old in ordinary[:-4]:
+            remote.pop(old)
 
 
 def get_remote(key):
@@ -148,27 +151,58 @@ class Handler(BaseHTTPRequestHandler):
                 m = np.load(io.BytesIO(raw), allow_pickle=False)
                 return self.send_data(register(dict(matrix=m)))
             data = json.loads(raw)
+            if path == '/api/release-detail':
+                key = data['id']
+                with remote_lock:
+                    slide = remote.get(key)
+                    if slide and slide.staged:
+                        remote.pop(key)
+                        remote_paths.pop(key,None)
+                if slide is None:
+                    with store.lock:
+                        slide = store.slides.get(key)
+                raster = getattr(slide,'raster',None)
+                if raster is not None:
+                    raster.release_detail()
+                return self.send_data(dict(ok=True))
+            if path == '/api/ssh/refine':
+                with remote_lock:
+                    source = remote.get(data['id'])
+                if source is None:
+                    raise ValueError('请重新打开切片')
+                return self.send_data(dict(progress=source.refine()))
             if path == '/api/ssh/options':
-                return self.send_data(dict(hosts=aliases(), last=preferences().get('sshLast')))
+                return self.send_data(dict(hosts=aliases(), extensions=sorted(EXT), last=preferences().get('sshLast')))
             if path in ('/api/ssh/list','/api/ssh/open'):
                 host, target = data['host'], data['path']
                 if test_tiles is not None or (target and not target.startswith('/')) or len(target)>4096:
                     raise ValueError('请输入服务器绝对路径')
+                files_only = data.get('sftpOnly') is True
+                endpoint = host,files_only
                 with remote_lock:
-                    if host not in connections:
+                    if endpoint not in connections:
                         if len(connections)>=4:
                             raise ValueError('连接数已达上限，请重启客户端')
-                        connections[host]=Connection(host)
-                    conn=connections[host]
+                        connections[endpoint]=Connection(host,sftp_only=files_only)
+                    conn=connections[endpoint]
                 if path.endswith('/list'):
                     target = target or conn.call('home','')
                     rows = conn.call('list', target)
-                    return self.send_data(dict(path=target, rows=rows))
+                    return self.send_data(dict(path=target, rows=rows,sftpOnly=conn.sftp_only))
                 if not target:
                     raise ValueError('请选择文件或填写完整路径')
-                slide=Remote(conn,target)
+                with remote_lock:
+                    known = next((r for r in reversed(remote.values())
+                                  if r.src.conn is conn and r.src.path==target),None)
+                if known is not None and known.src.key==conn.call('stat',target):
+                    slide=known
+                else:
+                    try:
+                        slide=Remote(conn,target,copy_size=data.get('copySize'))
+                    except NeedsCopy as exc:
+                        return self.send_data(dict(copySize=exc.size,question=str(exc)))
                 remember_remote(slide)
-                preferences({'sshLast':dict(host=host,path=target.rsplit('/',1)[0] or '/')})
+                preferences({'sshLast':dict(host=host,sftpOnly=files_only,path=target.rsplit('/',1)[0] or '/')})
                 return self.send_data(slide.info())
             if path == '/api/preferences':
                 return self.send_data(preferences(data))
@@ -286,6 +320,8 @@ if __name__ == '__main__':
         (ROOT/'.local').mkdir(exist_ok=True)
         scratch=tempfile.TemporaryDirectory(dir=ROOT/'.local')
         scp.data.DB=Path(scratch.name)/'test.sqlite3'
+        if os.environ.get('SCP_TEST_COLD')=='1':
+            Remote.cache_dir=Path(scratch.name)/'overviews'
     if args.browser and args.port:
         connection = http.client.HTTPConnection('127.0.0.1', args.port, timeout=1)
         try:

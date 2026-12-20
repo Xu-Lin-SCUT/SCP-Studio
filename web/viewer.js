@@ -1,4 +1,4 @@
-import { $, esc, toast, download, stem, hex } from "./ui.js";
+import { api, $, esc, download, stem, hex } from "./ui.js";
 import { Drawing, drawShape } from "./marks.js";
 import { Results } from "./results.js";
 const O = OpenSeadragon;
@@ -20,6 +20,8 @@ export class Pane {
     this.app = app;
     this.rec = rec;
     this.meta = rec.meta;
+    this.detailStart = !!this.meta.initialPoint && this.meta.overviewRevision !== 5;
+    this.quick = this.detailStart;
     this.gains = Array(this.meta.channels).fill(1);
     const root = (this.root = document.createElement("div"));
     root.className = "pane";
@@ -63,7 +65,8 @@ export class Pane {
       animationTime: 0.17,
       blendTime: 0.08,
       zoomPerScroll: 1.15,
-      immediateRender: false,
+      immediateRender: this.detailStart,
+      preserveImageSizeOnResize: this.detailStart,
       constrainDuringPan: true,
       visibilityRatio: 0.4,
       minZoomImageRatio: 0.65,
@@ -82,23 +85,82 @@ export class Pane {
     this.v.addHandler("open", () => {
       this.ready = true;
       const item = this.v.world.getItemAt(0);
-      const mode = this.mode;
-      const indicate = () => {
-        if (this.ready && this.v.world.getItemAt(0) === item)
-          this.root.dataset.loaded = item.getFullyLoaded() ? mode : "";
-      };
-      item.addHandler("fully-loaded-change", indicate);
-      requestAnimationFrame(indicate);
+      item.addHandler("fully-loaded-change", () => this.scheduleStatus(item));
+      this.scheduleStatus(item);
       if (this.saved) this.goto(this.saved.xy, this.saved.f);
+      else if (this.quick) this.goto(this.meta.initialPoint, 1);
       else if (this.meta.name === "CMU-1-Small-Region.svs")
         this.v.viewport.zoomBy(1.75, null, true);
       this.changed();
       if (this.app.active !== this) this.app.active?.changed();
     });
+    if (this.meta.sampled) {
+      const hint = this.previewHint = document.createElement("button");
+      hint.className = "floating previewHint";
+      hint.textContent = "低倍抽样仅供定位 · 点击查看中心原图";
+      hint.onclick = () => {
+        if (!this.ready) return;
+        this.goto(this.center(), 1);
+        this.changed();
+      };
+      root.append(hint);
+      this.overviewRevision = this.meta.overviewRevision || 0;
+      if (this.overviewRevision === 5) hint.textContent = "全图概览 · 点击查看中心原图";
+      else {
+        const build = this.buildHint = document.createElement("button");
+        build.className = "floating buildHint";
+        build.textContent = "生成清晰全图（约数分钟）";
+        build.title = "低优先级分批读取整片，约需数分钟。关闭切片可停止。";
+        build.onclick = () => {
+          if (this.meta.sftpOnly && !confirm("生成概览需要分批传输整片数据（约 " +
+              Math.ceil(this.meta.size/1048576) + " MiB），继续吗？")) return;
+          build.disabled = true;
+          this.refine();
+        };
+        root.append(build);
+      }
+
+    }
     this.failedTiles = 0;
-    this.v.addHandler("tile-load-failed", () => {
+    const status = this.status = document.createElement("div");
+    status.className = "tileStatus floating";
+    status.setAttribute("role","status");
+    status.setAttribute("aria-live","polite");
+    const retry = this.retry = document.createElement("button");
+    retry.className = "retryTile floating";
+    retry.hidden = true;
+    retry.onclick = () => this.load(this.mode);
+    root.append(status,retry);
+    const thumbnail = $("img",this.nav);
+    thumbnail.onerror = () => { this.navFailed = true; this.updateStatus(); };
+    thumbnail.onload = () => { this.navFailed = false; this.updateStatus(); };
+    // The first level requested each pass is the target. Lower levels may
+    // already cover the viewport while the target is still missing tiles.
+    this.v.addHandler("update-level", ({tiledImage,level,drawArea}) => {
+      if (tiledImage !== this.v.world.getItemAt(0)) return;
+      if (this.area !== drawArea || level >= this.targetLevel) {
+        this.area = drawArea;
+        this.targetLevel = level;
+        this.visibleTiles = [];
+        this.scheduleStatus(tiledImage);
+      }
+    });
+    this.v.addHandler("update-tile", ({tiledImage,tile}) => {
+      if (tile.level === this.targetLevel && tiledImage === this.v.world.getItemAt(0))
+        this.visibleTiles.push(tile);
+    });
+    this.v.addHandler("tile-load-failed", ({tiledImage}) => {
+      if (tiledImage !== this.v.world.getItemAt(0)) return;
       this.failedTiles++;
-      toast("有图块加载失败，请检查文件或压缩编码");
+      this.scheduleStatus(tiledImage);
+    });
+    this.v.addHandler("animation-start", () => {
+      this.moving = true;
+      this.updateStatus();
+    });
+    this.v.addHandler("animation-finish", () => {
+      this.moving = false;
+      this.updateStatus();
     });
     this.v.addHandler("animation", () => this.changed());
     this.v.addHandler("resize", () => this.redraw());
@@ -143,24 +205,107 @@ export class Pane {
     });
     this.load();
   }
+  scheduleStatus(item) {
+    if (this.statusFrame || item !== this.v.world.getItemAt(0)) return;
+    this.statusFrame = requestAnimationFrame(() => {
+      this.statusFrame = 0;
+      this.updateStatus();
+    });
+  }
+  updateStatus() {
+    const tiles = this.visibleTiles;
+    const failed = tiles.some(t => !t.exists && !t.loaded);
+    const complete = this.ready && !this.moving && tiles.length > 0 &&
+      tiles.every(t => t.loaded) && this.v.world.getItemAt(0)?.getFullyLoaded();
+    const step = 2 ** (this.meta.maxLevel - this.targetLevel);
+    let state = "loading", message = "正在加载当前倍率…";
+    if (failed) {
+      state = "error";
+      message = "图块不完整";
+    } else if (complete) {
+      state = "ready";
+      if (this.meta.sampled && step > 4 && this.overviewRevision !== 5) {
+        state = "preview";
+        message = "抽样预览 · 仅供定位";
+      } else if (step === 1) {
+        message = this.factor() > 1.01 ? "原图已加载 · 数字放大" : "原图已加载";
+      } else message = "当前倍率已加载";
+    }
+    const loaded = complete && !failed ? this.mode : "";
+    if (this.root.dataset.loaded !== loaded) this.root.dataset.loaded = loaded;
+    if (this.status.textContent !== message) {
+      this.status.dataset.state = state;
+      this.status.textContent = message;
+    }
+    this.status.hidden = failed;
+    this.retry.hidden = !(failed || this.navFailed);
+    if (!this.retry.hidden)
+      this.retry.textContent = failed ? "图块不完整 · 重新加载" : "缩略图失败 · 重试";
+  }
+  async refine() {
+    const hint = this.previewHint;
+    try {
+      while (this.root.isConnected) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        if (!this.root.isConnected) return;
+        if (this.root.hidden || !this.root.dataset.loaded) continue;
+        const {progress} = await api("ssh/refine", {id:this.meta.id});
+        if (!this.root.isConnected) return;
+        this.buildHint.textContent = "生成全图 " + progress + "%";
+        const revision = Math.floor(progress / 20);
+        if (revision > this.overviewRevision) {
+          this.overviewRevision = revision;
+          if (!this.quick) this.load(this.mode);
+        }
+        if (progress === 100) {
+          this.meta.overviewRevision = 5;
+          this.buildHint.remove();
+          hint.textContent = "全图概览 · 点击查看中心原图";
+          if (this.quick) this.fullView(false);
+          return;
+        }
+        hint.textContent = "抽样预览 · 正在生成清晰概览 " + progress + "% · 点击看原图";
+      }
+    } catch {
+      this.buildHint.disabled = false;
+      this.buildHint.textContent = "重试生成全图";
+      hint.textContent = "仅抽样定位 · 未能生成清晰概览 · 点击看原图";
+    }
+  }
+  fullView(home = true) {
+    if (!this.quick) return this.v.viewport.goHome();
+    this.quick = false;
+    this.nav.parentElement.hidden = false;
+    if (home) {
+      this.saved = null;
+      this.ready = false;
+    }
+    this.load(this.mode);
+  }
   load(mode = "rgb") {
-    this.root.dataset.loaded = "";
+    this.visibleTiles = [];
+    this.area = null;
+    this.targetLevel = null;
+    this.moving = this.navFailed = false;
+    this.updateStatus();
     if (this.ready) this.saved = { xy: this.center(), f: this.factor() };
     this.mode = mode;
+    const query = encodeURIComponent(mode) + (this.overviewRevision ? "&overview=" + this.overviewRevision : "");
     this.ready = false;
     const { id, width, height, tile, maxLevel } = this.meta;
-    $("img", this.nav).src =
+    this.nav.parentElement.hidden = this.quick;
+    if (!this.quick) $("img", this.nav).src =
       "/tiles/" +
       id +
       "/" +
       Math.min(maxLevel, 8) +
       "/0/0?mode=" +
-      encodeURIComponent(mode);
+      query;
     this.v.open({
       width,
       height,
       tileSize: tile,
-      minLevel: Math.min(8, maxLevel),
+      minLevel: this.quick ? maxLevel : Math.min(8, maxLevel),
       maxLevel,
       getTileUrl: (z, x, y) =>
         "/tiles/" +
@@ -172,12 +317,13 @@ export class Pane {
         "/" +
         y +
         "?mode=" +
-        encodeURIComponent(mode),
+        query,
     });
   }
   destroy() {
     this.ready = false;
     cancelAnimationFrame(this.raf);
+    cancelAnimationFrame(this.statusFrame);
     this.v.destroy();
     this.root.remove();
   }
@@ -214,6 +360,17 @@ export class Pane {
   changed() {
     if (!this.ready) return;
     this.redraw();
+    if (this.quick && this.factor() < 0.8) {
+      if (!this.switchPending) {
+        this.switchPending = true;
+        requestAnimationFrame(() => {
+          this.switchPending = false;
+          if (this.ready && this.quick && this.factor() < 0.8) this.fullView(false);
+        });
+      }
+      return;
+    }
+    if (this.previewHint) this.previewHint.hidden = this.factor() >= 0.5;
     if (this.app.active !== this) return;
     const f = this.factor(),
       power = this.meta.power;

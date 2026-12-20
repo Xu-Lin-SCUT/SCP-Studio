@@ -61,3 +61,35 @@ class PictureTests(unittest.TestCase):
             vm.return_value.available = 100
             with self.assertRaisesRegex(ValueError,'内存'):
                 Slide(path)
+
+    @patch('scp.slides.JPEG_LARGE', 100)
+    def test_scaled_jpeg(self):
+        from scp.slides import Raster
+        import numpy as np
+        for mode in ('RGB','L'):
+            path = self.root/('非整倍数'+mode+'.JPG')
+            data = np.random.default_rng(23).integers(0,256,(1057,1523),dtype=np.uint8)
+            Image.fromarray(data).convert(mode).save(path)
+            local = Slide(path)
+            remote = Remote(self.c,str(path))
+            total = self.c.total
+            self.assertEqual(local.raster.images[:3],[None]*3)
+            self.assertEqual(remote.read(8,0,0,'rgb').size,(191,133))
+            self.assertEqual(remote.read(10,1,1,'rgb').size,(250,17))
+            with Image.open(path) as img:
+                original = img.convert('RGB').crop((1024,1024,1523,1057))
+            for slide in (remote,local,remote):
+                tile = slide.read(11,2,2,'rgb')
+                self.assertEqual(tile.size,original.size)
+                self.assertEqual(tile.tobytes(),original.tobytes())
+                self.assertIs(Raster._detail_owner(),slide.raster)
+            local.raster.release_detail()
+            self.assertIsNotNone(Raster._detail)
+            remote.raster.release_detail()
+            self.assertIsNone(Raster._detail)
+            self.assertEqual(self.c.total,total)
+            with patch('scp.slides.psutil.virtual_memory') as vm:
+                vm.return_value.available=100
+                with self.assertRaisesRegex(ValueError,'内存'):
+                    local.read(11,0,0,'rgb')
+                self.assertEqual(local.read(8,0,0,'rgb').size,(191,133))

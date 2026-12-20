@@ -4,7 +4,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import os
 
 root = Path(__file__).resolve().parents[1]
-target = root/'SCP-Studio-Windows-x64-0.3.1-rc3.zip'
+target = root/'SCP-Studio-Windows-x64-0.3.1-rc9.zip'
 patterns = ['runtime/**/*','web/*.js','web/*.html','web/*.css','web/*.svg','web/*.ico',
             'web/*LICENSE.txt','scp/*.py','desktop/LICENSE.txt','desktop/NOTICE.txt',
             'desktop/SCP-Studio.exe','desktop/Microsoft.Web.WebView2.Core.dll',
@@ -23,7 +23,7 @@ with ZipFile(temp) as bundle:
     assert bundle.testzip() is None
     files=bundle.namelist()
     assert len(files)==len(set(files))
-    for name in ('desktop/SCP-Studio.exe','runtime/python.exe','server.py','web/app.js','Web.cmd'):
+    for name in ('desktop/SCP-Studio.exe','runtime/python.exe','scp/sftp.py','scp/native.py','scp/staging.py','server.py','web/app.js','Web.cmd'):
         assert 'SCP Studio/SCP-Web/'+name in files
     for name in files:
         assert not name.endswith(('.pem','.key','.sqlite3','.pfx','.env'))

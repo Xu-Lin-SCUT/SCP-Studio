@@ -1,5 +1,6 @@
 """Local slide readers. Pixel coordinates are always full-resolution."""
 from collections import OrderedDict
+from contextlib import nullcontext
 from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
@@ -12,7 +13,7 @@ import numpy as np
 import imagecodecs
 import openslide
 from openslide.deepzoom import DeepZoomGenerator
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError, JpegImagePlugin
 import tifffile
 
 from .stains import profile, transform
@@ -44,9 +45,97 @@ raster_lock = RLock()
 RASTER_EXT = ('.jpg', '.jpeg', '.png', '.bmp', '.webp')
 
 
+JPEG_LARGE = 64_000_000
+
+
 class Raster:
+    # Only one large detail buffer per process. Keep each slide's compressed
+    # JPEG and 1/8 overview so moving between slides does not redownload it.
+    _detail_owner = None
+    _detail = None
+    _encoded = None
+
+    def _large_jpeg(self, source, length):
+        # Parse markers only. Never disable Pillow limits for other images.
+        try:
+            with JpegImagePlugin.JpegImageFile(source) as header:
+                w,h = header.size
+                if w*h <= JPEG_LARGE:
+                    return False
+                if header.mode not in ('L','RGB') or header.bits != 8:
+                    raise ValueError('超大 JPEG 目前只支持 8 位灰度或 RGB')
+                self.progressive = bool(header.info.get('progressive'))
+                self.icc = header.info.get('icc_profile')
+        except (SyntaxError,UnidentifiedImageError):
+            return False
+        finally:
+            if hasattr(source,'seek'):
+                source.seek(0)
+        if length > 512 << 20:
+            raise ValueError('JPEG 压缩文件过大，请转换为分块金字塔 TIFF')
+        self.check_memory(length*3 + math.ceil(w/8)*math.ceil(h/8)*8)
+        self.w,self.h,self.format = w,h,'JPEG'
+        self.max_level = (max(w,h)-1).bit_length()
+        self._encoded = source.read(length) if hasattr(source,'read') else Path(source).read_bytes()
+        if len(self._encoded)!=length:
+            raise ValueError('JPEG 数据不完整，请重新打开')
+        # Verify the actual bytes again before allocating an output buffer.
+        with JpegImagePlugin.JpegImageFile(BytesIO(self._encoded)) as header:
+            if header.size != (w,h) or header.bits!=8 or header.mode not in ('L','RGB'):
+                raise ValueError('JPEG 文件已变化，请重新打开')
+            self.progressive = bool(header.info.get('progressive'))
+        preview = Image.fromarray(self._decode(8))
+        if self.icc:
+            preview.info['icc_profile'] = self.icc
+        self.images = [None,None,None,preview]
+        while max(self.images[-1].size)>TILE:
+            self.images.append(self.images[-1].reduce(2))
+        return True
+
+    def _decode(self, scale):
+        shape = (math.ceil(self.h/scale),math.ceil(self.w/scale),3)
+        required = math.prod(shape) + (32<<20)
+        if self.progressive:
+            required += self.w*self.h*7
+        self.check_memory(required)
+        try:
+            return imagecodecs.jpeg8_decode(self._encoded,scale=scale,
+                outcolorspace='RGB',out=np.empty(shape,dtype=np.uint8))
+        except (ValueError,imagecodecs.JpegError,MemoryError) as exc:
+            raise ValueError('大图 JPEG 解码失败，请检查文件完整性和可用内存') from exc
+
+    def release_detail(self):
+        with raster_lock:
+            if Raster._detail_owner is not None and Raster._detail_owner() is self:
+                Raster._detail = Raster._detail_owner = None
+
+    def _detail_tile(self, depth, left, top):
+        import weakref
+        with raster_lock:
+            owner = Raster._detail_owner
+            if owner is None or owner() is not self or self._depth > depth:
+                Raster._detail_owner = Raster._detail = None
+                self._depth = depth
+                Raster._detail = self._decode(1 << depth)
+                def release(ref):
+                    with raster_lock:
+                        if Raster._detail_owner is ref:
+                            Raster._detail = Raster._detail_owner = None
+                Raster._detail_owner = weakref.ref(self,release)
+            factor = 1 << (depth-self._depth)
+            pixels = Raster._detail[top*factor:(top+TILE)*factor,left*factor:(left+TILE)*factor]
+            tile = Image.fromarray(pixels)
+            if factor>1:
+                tile = tile.reduce(factor)
+            if self.icc:
+                tile.info['icc_profile'] = self.icc
+            return tile
+
     def __init__(self, source, length):
         with raster_lock:
+            if str(getattr(source,'path',source)).lower().endswith(('.jpeg','.jpg')):
+                if self._large_jpeg(source,length):
+                    return
             try:
                 # WebP needs the compressed stream in memory before Image.open returns.
                 if str(getattr(source, 'path', source)).lower().endswith('.webp'):
@@ -93,6 +182,10 @@ class Raster:
         index = min(depth, len(self.images)-1)
         im = self.images[index]
         left, top = x*TILE, y*TILE
+        if im is None:
+            if left*(1<<depth)>=self.w or top*(1<<depth)>=self.h:
+                raise ValueError('视野越界')
+            return self._detail_tile(depth,left,top)
         if left >= im.width or top >= im.height:
             raise ValueError('视野越界')
         if depth > index:
@@ -224,10 +317,11 @@ class Fluorescence(Slide):
     colors = np.array([[.15, .35, 1], [.05, 1, .22], [1, .1, .04],
                       [1, .8, 0], [0, 1, 1], [1, 0, 1], [1, 1, 1]])
 
-    def __init__(self, path):
+    def __init__(self, path, source=None, opened=None):
         self.path = path
+        self.source = source
         self.pages = {}
-        with tifffile.TiffFile(path) as tif:
+        with (nullcontext(opened) if opened is not None else tifffile.TiffFile(path)) as tif:
             for p in tif.pages:
                 if p.samplesperpixel == 1 and p.is_tiled and p.dtype.kind == 'u':
                     # Resolve lazy TIFF decoder metadata while its handle is still open.
@@ -269,7 +363,7 @@ class Fluorescence(Slide):
         sx, sy = dims[0]*step/self.w, dims[1]*step/self.h
         l, t = round(x*TILE*sx), round(y*TILE*sy)
         r, b = min(dims[0], round((x*TILE+size[0])*sx)), min(dims[1], round((y*TILE+size[1])*sy))
-        with self.path.open('rb') as file:
+        with (nullcontext(self.source) if self.source is not None else self.path.open('rb')) as file:
             for k, p in enumerate(self.pages[dims]):
                 if gains[k] == 0:
                     continue
@@ -330,7 +424,7 @@ class Store:
             return self.slides[key]
 
     def tile(self, key, z, x, y, mode, source=None):
-        token = key, z, x, y, mode
+        token = key, z, x, y, mode, getattr(source,'overview_revision',0)
         with self.lock:
             if token in self.tiles:
                 self.hits += 1

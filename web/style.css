@@ -774,3 +774,61 @@ article p {
   #pairbar, #tools { overflow-x: auto; max-width: 96%; }
   #vertexCount { display:none; }
 }
+
+.previewHint:not([hidden]) {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 78px;
+  max-width: 80%;
+  padding: 7px 12px;
+  color: #713c09;
+  background: #fff6dc;
+  border-color: #c77d27;
+  font-size: 13px;
+}
+
+.buildHint:not([hidden]) {
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  color: #075c59;
+  font-size: 13px;
+}
+.navigatorBox[hidden] { display: none; }
+
+#sshPages:not([hidden]) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+#entries { max-height: 32vh; overflow: auto; margin-top: 6px; }
+#entries button { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; height: auto; }
+.tileStatus {
+  right: 12px;
+  top: 12px;
+  pointer-events: none;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #076963;
+}
+.tileStatus::before {
+  content: "";
+  display: inline-block;
+  margin-right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tileStatus[data-state="loading"], .tileStatus[data-state="preview"] { color: #945300; }
+.tileStatus[data-state="error"] { color: #b02d34; }
+@media (prefers-reduced-motion: no-preference) {
+  .tileStatus[data-state="loading"]::before { animation: tilePulse 1s ease-in-out infinite alternate; }
+}
+@keyframes tilePulse { to { opacity: .25; } }
+.pane:has(.paneName:not([hidden]), .buildHint) .tileStatus { top: 46px; right: 60px; }
+.pane:has(.tileStatus:not([hidden])) .retryTile:not([hidden]) { top: 84px; }

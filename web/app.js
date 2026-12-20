@@ -29,21 +29,7 @@ const identity = [
 ];
 const tabNames = ["marks", "layers", "info"];
 function createPane(app, record) {
-  const pane = new Pane(app, record);
-  if (!record.meta.remote) return pane;
-  const retry = document.createElement("button");
-  retry.className = "retryTile floating";
-  retry.textContent = "图块不完整 · 重新加载";
-  retry.hidden = true;
-  pane.root.append(retry);
-  pane.v.addHandler("tile-load-failed", () => { retry.hidden = false; });
-  const thumbnail = pane.nav.querySelector("img");
-  thumbnail.onerror = () => { retry.hidden = false; };
-  retry.onclick = () => {
-    retry.hidden = true;
-    pane.load(pane.mode);
-  };
-  return pane;
+  return new Pane(app, record);
 }
 const app = {
   docs: new Map(),
@@ -76,10 +62,15 @@ const app = {
   saveTasks() {
     api("preferences", { tasks: this.tasks });
   },
+  releaseDoc(id) {
+    if (this.docs.get(id)?.meta.remote || /\.jpe?g$/i.test(this.docs.get(id)?.meta.name || ""))
+      api("release-detail", {id}).catch(() => {});
+    this.docs.delete(id);
+  },
   pruneDocs() {
     const used = new Set(this.sessions.flatMap(s => [s.left.meta.id,s.right?.meta.id]));
     for (const [id,record] of this.docs)
-      if (!used.has(id) && !record.pending && !record.error) this.docs.delete(id);
+      if (!used.has(id) && !record.pending && !record.error) this.releaseDoc(id);
   },
   async open(id, pair = false) {
     if (!id) return;
@@ -167,7 +158,7 @@ const app = {
           this.sessions.flatMap((a) => [a.left.meta.id, a.right?.meta.id]),
         );
         for (const id of this.docs.keys())
-          if (!used.has(id)) this.docs.delete(id);
+          if (!used.has(id)) this.releaseDoc(id);
         if (!this.sessions.length) {
           this.active?.draw.cancel();
           this.current = this.active = null;
@@ -503,7 +494,7 @@ function bind() {
   on("library", () => app.library());
   on("in", () => app.active?.zoom(1.15));
   on("out", () => app.active?.zoom(1 / 1.15));
-  on("home", () => app.active?.v.viewport.goHome());
+  on("home", () => app.active?.fullView());
   $("#mag").oninput = (e) => {
     const p = app.active;
     if (p?.ready && p.meta.power) {
