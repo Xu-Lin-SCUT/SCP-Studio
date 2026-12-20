@@ -1,4 +1,4 @@
-import { api, $, esc, download, stem, hex } from "./ui.js";
+import { formatMPP, equivalentPower, api, $, esc, download, stem, hex } from "./ui.js";
 import { Drawing, drawShape } from "./marks.js";
 import { Results } from "./results.js";
 const O = OpenSeadragon;
@@ -89,7 +89,7 @@ export class Pane {
       this.scheduleStatus(item);
       if (this.saved) this.goto(this.saved.xy, this.saved.f);
       else if (this.quick) this.goto(this.meta.initialPoint, 1);
-      else if (this.meta.name === "CMU-1-Small-Region.svs")
+      else if (this.meta.sample)
         this.v.viewport.zoomBy(1.75, null, true);
       this.changed();
       if (this.app.active !== this) this.app.active?.changed();
@@ -357,6 +357,26 @@ export class Pane {
     vp.zoomBy(k, x == null ? null : vp.pointFromPixel(P(x, y), true));
     vp.applyConstraints();
   }
+  get power() {
+    return this.meta.power || equivalentPower(this.rec.mpp);
+  }
+  updateScale() {
+    if (!this.ready || this.app.active !== this) return;
+    const f = this.factor(), power = this.power;
+    const estimate = power && !this.meta.power ? "≈" : "";
+    $("#scale").textContent = power
+      ? estimate + (f * power).toFixed(1) + "×"
+      : (100 * f).toFixed(1) + "%";
+    $("#scale").title = "当前显示倍率 · 点击选择倍率";
+    const label = $("#sourceScale");
+    label.hidden = !power && !this.rec.mpp.some(Boolean);
+    label.textContent = "原图 " + (power ? estimate + Number(power.toFixed(2)) + "× · " : "") +
+      formatMPP(this.rec.mpp);
+    label.title = (this.meta.power ? "文件物镜倍率" : "按 MPP 估算的等效倍率") +
+      " · 原图像素尺寸（X / Y） · 点击查看文件层级";
+    $(".magControl").hidden = !power;
+    if (power) $("#mag").value = Math.round(f * power);
+  }
   changed() {
     if (!this.ready) return;
     this.redraw();
@@ -372,13 +392,8 @@ export class Pane {
     }
     if (this.previewHint) this.previewHint.hidden = this.factor() >= 0.5;
     if (this.app.active !== this) return;
-    const f = this.factor(),
-      power = this.meta.power;
-    $("#scale").textContent = power
-      ? (f * power).toFixed(1) + "×"
-      : (100 * f).toFixed(1) + "%";
-    $(".magControl").hidden = !power;
-    if (power) $("#mag").value = Math.round(f * power);
+    this.updateScale();
+    const f = this.factor();
     const other = this.app.other(this);
     if (this.app.link && other?.ready) {
       const m = this.app.map(this);

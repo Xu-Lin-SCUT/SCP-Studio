@@ -14,6 +14,8 @@ import {
   popup,
   toast,
   field,
+  formatMPP,
+  equivalentPower,
   size,
   stem,
   api,
@@ -401,8 +403,19 @@ export function info(app) {
     field("读取器", m.vendor) +
     field("大小", size(m.size)) +
     field("尺寸", m.width + " × " + m.height) +
-    field("金字塔层数", m.levels) +
-    field("物镜", m.power ? m.power + "×" : "未知") +
+    (m.sample ? '<p class="muted">随包提供的 OpenSlide 公开示例，供练习阅片和标注。</p>' : "") +
+    field("文件物镜", m.power ? m.power + "×" : "未记录") +
+    field("文件 MPP", formatMPP(m.mpp)) +
+    (equivalentPower(r.mpp) ? field("MPP 折算", "≈" + Number(equivalentPower(r.mpp).toFixed(2)) + "×") : "") +
+    '<small>按 0.25 µm/px 对应 40× 估算。优先使用文件物镜倍率。双值按 X / Y 排列。</small>' +
+    '</div><div class="block" id="sourceLevels"><h3>文件原生层级 · ' + m.levels + ' 层</h3>' +
+    (m.pyramid || []).map(({width,height,downsample,power},i) => {
+      const mag = power ? power + "×" : p.power ? (m.power && i === 0 ? "" : "≈") + Number((p.power/downsample).toPrecision(4)) + "×" : "倍率未知";
+      return '<div class="levelRow"><strong>L' + i + '　' + mag + '</strong><span>' +
+        formatMPP(r.mpp,downsample) + '</span><small>' + width.toLocaleString("en-US") + ' × ' +
+        height.toLocaleString("en-US") + ' px · ' + (i ? Number(downsample.toPrecision(5)) + ' 倍下采样' : '原图') + '</small></div>';
+    }).join("") +
+    '<small>L0 是原始分辨率。低倍率层通常由原图缩小生成。列表不含浏览时临时生成的缩放层。超过原图倍率后只放大已有像素。</small>' +
     '</div><div class="block"><h3>像素校准</h3><small>单位 μm/px · 修改后重新计算测量长度</small><div class="row" style="margin:12px 0">' +
     ["X", "Y"]
       .map(

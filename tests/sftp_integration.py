@@ -44,6 +44,8 @@ def check(directory, port, known):
             store = Store()
             if name=='padded.tif':
                 assert len(slide.levels)==2
+                assert [l["downsample"] for l in info["pyramid"]]==[1,2]
+                assert info["mpp"]==[0.25,0.25]
                 overview=slide.read(slide.maxlevel-1,0,0,'rgb')
                 assert overview.size==(285,166)
                 assert overview.getpixel((284,165))==(60,60,60)
@@ -57,6 +59,8 @@ def check(directory, port, known):
                 continue
             local = store.get(store.add(directory/name))
             assert (slide.w,slide.h)==(local.w,local.h)
+            assert info["levels"]==local.info()["levels"]==1
+            assert info["mpp"]==local.mpp
             tile = slide.read(slide.maxlevel,0,0,'rgb')
             expected = local.read(local.max_level,0,0,'rgb')
             np.testing.assert_array_equal(np.asarray(tile),np.asarray(expected))
@@ -96,7 +100,7 @@ async def main():
         tifffile.imwrite(directory/'flat.tiff',np.full((4100,4100,3),120,np.uint8),
                           photometric='rgb',tile=(128,128),compression='deflate')
         with tifffile.TiffWriter(directory/'padded.tif') as writer:
-            writer.write(rgb,tile=(128,128),photometric='rgb')
+            writer.write(rgb,tile=(128,128),photometric='rgb',resolution=(40000,40000),resolutionunit='CENTIMETER')
             low=np.zeros((256,384,3),np.uint8)
             low[:166,:285]=60
             writer.write(low,tile=(128,128),photometric='rgb',subfiletype=1)

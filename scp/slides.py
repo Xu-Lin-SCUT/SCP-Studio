@@ -5,6 +5,8 @@ from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
 import math
+import re
+import struct
 from pathlib import Path
 from threading import RLock, BoundedSemaphore
 
@@ -32,6 +34,88 @@ def number(value):
         return v if 0 < v < 10000 else None
     except (ValueError, TypeError):
         return None
+
+
+def tiff_calibration(page):
+    """Use scanner metadata, not ordinary print DPI, for physical measurements."""
+    desc=(page.description or '')[:65536]
+    def tag(name):
+        match=re.search(r'\b'+name+r'\s*=\s*([0-9.]+)',desc,re.I)
+        return number(match[1]) if match else None
+    power=tag('AppMag')
+    mpp=[tag('MPP')]*2
+    pixels=re.search(r'<(?:\w+:)?Pixels\b[^>]*>',desc)
+    if pixels:
+        attrs=dict(re.findall(r"""(PhysicalSize[XY](?:Unit)?)\s*=\s*["']([^"']+)["']""",pixels[0]))
+        for i,axis in enumerate('XY'):
+            key='PhysicalSize'+axis
+            value=number(attrs.get(key))
+            unit={'µm':1,'μm':1,'um':1,'nm':.001,'mm':1000}.get(attrs.get(key+'Unit','µm'))
+            if value and unit:
+                mpp[i]=number(value*unit)
+    unit={2:25400,3:10000}.get(page.tags.valueof(296))
+    if unit:
+        for i,key in enumerate((282,283)):
+            pair=page.tags.valueof(key)
+            if not mpp[i] and isinstance(pair,tuple) and len(pair)==2 and pair[0]:
+                value=number(unit*pair[1]/pair[0])
+                if value and value<=10:
+                    mpp[i]=value
+    return mpp,power
+
+
+def pyramid(dimensions, downsamples=None):
+    """Only include source levels, never Deep Zoom tiles or generated previews."""
+    dims=list(dimensions)
+    w,h=dims[0]
+    return [dict(width=x,height=y,downsample=float(downsamples[i]) if downsamples is not None
+                 else (w/x+h/y)/2) for i,(x,y) in enumerate(dims)]
+
+
+def ndpi_layers(stream):
+    """Read only NDPI directories, without decoding large JPEG restart tables."""
+    stream.seek(0)
+    header=stream.read(12)
+    if header[:4]!=b'II*\0':
+        return []
+    offset=struct.unpack_from('<Q',header,4)[0]
+    seen=set()
+    layers=[]
+    while offset:
+        if offset in seen or len(seen)>=256:
+            return []
+        seen.add(offset)
+        stream.seek(offset)
+        count,=struct.unpack('<H',stream.read(2))
+        if not 1<=count<=2048:
+            return []
+        entries=stream.read(count*12)
+        offset,=struct.unpack('<Q',stream.read(8))
+        tags={}
+        for tag,kind,n,data in struct.iter_unpack('<HHI4s',entries):
+            fmt={3:'<H',4:'<I',9:'<i',11:'<f'}.get(kind)
+            if n==1 and fmt and tag in (256,257,65421,65424):
+                tags[tag]=struct.unpack_from(fmt,data)[0]
+        power=number(tags.get(65421))
+        w,h=tags.get(256),tags.get(257)
+        if power and tags.get(65424,0)==0 and w and h:
+            layers.append((w,h,power))
+    return layers
+
+
+def source_pyramid(reader, path, stream=None):
+    levels=pyramid(reader.level_dimensions,reader.level_downsamples)
+    if path.suffix.lower()!='.ndpi':
+        return levels
+    try:
+        with (nullcontext(stream) if stream is not None else path.open('rb')) as f:
+            records=ndpi_layers(f)
+        if records and records[0][:2]==reader.dimensions:
+            return [dict(width=w,height=h,downsample=records[0][0]/w,power=power)
+                    for w,h,power in records]
+    except (OSError,ValueError,struct.error,OverflowError):
+        pass
+    return levels
 
 
 def identity(path):
@@ -212,6 +296,9 @@ class Slide:
         self.vendor = p.get('openslide.vendor', 'Image')
         self.mpp = [number(p.get('openslide.mpp-'+k)) for k in 'xy']
         self.power = number(p.get('openslide.objective-power'))
+        self.pyramid = source_pyramid(self.reader,path)
+        if not all(self.mpp) or not self.power:
+            self._read_calibration()
         self.max_level = self.dz.level_count-1
         self._overview_lock = RLock()
         self._overview = None
@@ -224,16 +311,29 @@ class Slide:
                     return
                 raise ValueError('此切片的金字塔缺层，单块解码过大，请先补齐金字塔')
 
+    def _read_calibration(self):
+        if self.path.suffix.lower() not in ('.svs','.tif','.tiff','.qptiff','.ndpi'):
+            return
+        try:
+            with tifffile.TiffFile(self.path) as tif:
+                mpp,power=tiff_calibration(tif.pages[0])
+            self.mpp=[a or b for a,b in zip(self.mpp,mpp)]
+            self.power=self.power or power
+        except (ValueError,OSError,IndexError,TypeError):
+            pass
+
     def _ordinary(self, path):
         self.raster = Raster(path, path.stat().st_size)
         self.w, self.h = self.raster.w, self.raster.h
         self.levels = len(self.raster.images)
         self.max_level = self.raster.max_level
         self.vendor, self.mpp, self.power = 'Image', [None,None], None
+        self.pyramid=pyramid([(self.w,self.h)])
+        self._read_calibration()
 
     def info(self):
         return dict(id=identity(self.path), name=self.path.name, path=str(self.path),
-                    width=self.w, height=self.h, levels=self.levels, channels=self.channels,
+                    width=self.w, height=self.h, levels=len(self.pyramid), pyramid=self.pyramid, channels=self.channels,
                     mpp=self.mpp, power=self.power, vendor=self.vendor, size=self.path.stat().st_size,
                     tile=TILE, maxLevel=self.max_level)
 
@@ -335,7 +435,9 @@ class Fluorescence(Slide):
             v) == self.channels and abs(k[1]-self.h*k[0]/self.w) < 3}
         self.levels = len(self.pages)
         self.max_level = math.ceil(math.log2(max(self.w, self.h)))
-        self.vendor, self.power, self.mpp = 'Fluorescence', None, [None, None]
+        self.vendor='Fluorescence'
+        self.pyramid=pyramid(sorted(self.pages,reverse=True))
+        self.mpp,self.power=tiff_calibration(self.pages[self.w,self.h][0])
         for z in range(self.max_level+1):
             self.choose(z)
 

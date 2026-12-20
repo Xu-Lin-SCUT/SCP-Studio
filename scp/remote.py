@@ -37,7 +37,7 @@ import imagecodecs
 import numpy as np
 import tifffile
 from PIL import Image
-from .slides import TILE, number, Raster, RASTER_EXT, EXT, Fluorescence
+from .slides import TILE, number, Raster, RASTER_EXT, EXT, Fluorescence, pyramid, tiff_calibration, source_pyramid
 from .staging import Staged
 from .sftp import SFTP
 from .native import NATIVE_WORKER, RemoteOpenSlide
@@ -511,6 +511,7 @@ class Remote:
             if str(exc)=='OPENSLIDE_UNSUPPORTED':
                 raise ValueError('服务器 OpenSlide 不识别该文件，请检查编码和配套目录') from None
             raise
+        self.source_layers=source_pyramid(reader,PurePosixPath(self.src.path),self.src)
         self.native=reader
         self.w,self.h=reader.dimensions
         self.maxlevel=reader.dz.level_count-1
@@ -538,6 +539,10 @@ class Remote:
                 self.overview_image=im.convert('RGB')
                 self.w,self.h=w,h
                 self.desc=im.info.get('calibration','')
+                if 'pixelSize' in im.info:
+                    values=json.loads(im.info['pixelSize'])
+                    if isinstance(values,list) and len(values)==3:
+                        self.calibration=([number(v) for v in values[:2]],number(values[2]))
                 self.overview_step=step
                 self.overview_revision=5
         except (OSError,ValueError,KeyError,Image.DecompressionBombError):
@@ -551,6 +556,9 @@ class Remote:
             self.cache_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
             info=PngInfo()
             info.add_text('step',str(self.overview_step))
+            if hasattr(self,'calibration'):
+                mpp,power=self.calibration
+                info.add_text('pixelSize',json.dumps([*mpp,power]))
             info.add_text('width',str(self.w))
             info.add_text('height',str(self.h))
             info.add_text('calibration',' '.join(re.findall(r'(?:MPP|AppMag)\s*=\s*[0-9.]+',getattr(self,'desc',''))))
@@ -718,6 +726,7 @@ class Remote:
         self.tf = tifffile.TiffFile(self.src,name=PurePosixPath(path).name)
         first = self.tf.pages[0]
         self.w,self.h = first.imagewidth,first.imagelength
+        self.calibration=tiff_calibration(first)
         if first.is_tiled and first.samplesperpixel==1 and PurePosixPath(path).suffix.lower() in ('.tif','.tiff','.qptiff'):
             reader=Fluorescence(PurePosixPath(path),self.src,self.tf)
             self.fluorescence=reader
@@ -793,15 +802,34 @@ class Remote:
         def prop(name):
             m=re.search(name+r'\s*=\s*([0-9.]+)',self.desc)
             return number(m[1]) if m else None
+        mpp,power=getattr(self,'calibration',([prop('MPP')]*2,prop('AppMag')))
+        if self.native:
+            mpp,power=self.native.mpp,self.native.power
+            layers=self.source_layers
+        elif self.fluorescence:
+            layers=self.fluorescence.pyramid
+            mpp,power=self.fluorescence.mpp,self.fluorescence.power
+        elif self.flat or self.raster:
+            layers=pyramid([(self.w,self.h)])
+        else:
+            if self.ndpi:
+                mpp,power=self.ndpi_mpp,self.ndpi_power
+            padded=getattr(self,'padded_steps',{})
+            pages=sorted(self.levels,key=lambda p:-p.imagewidth)
+            layers=pyramid([(p.imagewidth,p.imagelength) for p in pages],
+                           [padded.get(id(p),self.w/p.imagewidth) for p in pages])
+            if self.ndpi:
+                for layer,page in zip(layers,pages):
+                    layer['power']=number(page.tags.valueof(65421))
         path=self.src.path
         vendor='Hamamatsu · 分段' if self.ndpi else self.native.vendor if self.native else ('Fluorescence' if self.fluorescence else self.raster.format if self.raster else 'TIFF')
         return dict(id=self.id,name=PurePosixPath(path).name,path=path,remote=True,
-            width=self.w,height=self.h,size=self.src.length,levels=1 if self.flat else len(self.levels),
+            width=self.w,height=self.h,size=self.src.length,levels=len(layers),pyramid=layers,
             sampled=self.flat,sftpOnly=getattr(self.src.conn,'sftp_only',False),overviewRevision=self.overview_revision,
             initialPoint=self._initial_point() if self.flat and self.overview_revision<5 else None,
             channels=self.fluorescence.channels if self.fluorescence else 0,
-            mpp=self.ndpi_mpp if self.ndpi else self.native.mpp if self.native else [prop('MPP')]*2,
-            power=self.ndpi_power if self.ndpi else self.native.power if self.native else prop('AppMag'),vendor='SSH · '+vendor,
+            mpp=mpp,
+            power=power,vendor='SSH · '+vendor,
             maxLevel=self.maxlevel,tile=TILE)
 
     @cached_property

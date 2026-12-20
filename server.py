@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import threading
@@ -78,6 +78,29 @@ def browse(kind):
         value = subprocess.check_output([sys.executable, str(ROOT/'picker.py'), kind], timeout=600,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return value.decode('utf-8').strip()
+
+
+def paired_result(key):
+    directory = result_folder
+    if not directory:
+        raise ValueError('请先选择本机结果文件夹')
+    with remote_lock:
+        entry = remote_paths.get(key)
+    if entry:
+        stem = PurePosixPath(entry[1]).stem
+    else:
+        with store.lock:
+            slide = store.paths.get(key)
+        if slide is None:
+            raise ValueError('请重新打开切片')
+        stem = slide.stem
+    if not stem or any(c in stem for c in '/\\:'):
+        raise ValueError('切片名无法匹配本机文件，请手动导入 PKL')
+    result = directory/(stem+'.pkl')
+    if not result.is_file() or result.resolve().parent != directory.resolve():
+        raise ValueError('在本机结果目录中未找到 '+result.name)
+    with result.open('rb') as file:
+        return LegacyResults(file).load()
 
 
 def library():
@@ -212,11 +235,7 @@ class Handler(BaseHTTPRequestHandler):
                     result_folder = Path(picked)
                 return self.send_data(dict(folder=str(result_folder or '')))
             if path == '/api/paired-result':
-                if not result_folder:
-                    raise ValueError('请先选择结果文件夹')
-                result = result_folder/(store.paths[data['id']].stem+'.pkl')
-                with result.open('rb') as file:
-                    return self.send_data(LegacyResults(file).load())
+                return self.send_data(paired_result(data['id']))
             if path == '/api/open':
                 kind = data['kind']
                 if kind not in ('file', 'folder', 'results'):
@@ -251,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
             if source:
                 return self.send_data(dict(**source.info(), **draft(key)))
             info = store.get(key).info()
+            info['sample'] = Path(info['path']) == ROOT/'slides'/'CMU-1-Small-Region.svs'
             recent(info['path'])
             return self.send_data(dict(**info, **draft(key)))
         elif path.startswith('/tiles/'):

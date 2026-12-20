@@ -54,6 +54,35 @@ class Core(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.tile(key, 10, 999, 0, 'rgb')
 
+    def test_ndpi_physical_levels(self):
+        import struct
+        from scp.slides import ndpi_layers
+        buf=io.BytesIO()
+        buf.write(struct.pack('<2sHQ',b'II',42,12))
+        for width,power in [(2048,40),(1024,20),(400,-1)]:
+            start=buf.tell()
+            buf.write(struct.pack('<H',3))
+            for code in (256,257):
+                buf.write(struct.pack('<HHII',code,4,1,width))
+            buf.write(struct.pack('<HHIf',65421,11,1,power))
+            buf.write(struct.pack('<Q',start+58 if power>0 else 0))
+            buf.write(bytes(12))
+        self.assertEqual(ndpi_layers(buf),[(2048,2048,40),(1024,1024,20)])
+
+    def test_calibration(self):
+        from scp.slides import tiff_calibration
+        for idx,(resolution,expected) in enumerate([(40000,0.25),(100,None)]):
+            path=self.temp/f'cal{idx}.tiff'
+            tifffile.imwrite(path,np.zeros((32,32,3),np.uint8),
+                resolution=(resolution,resolution),resolutionunit='CENTIMETER')
+            with tifffile.TiffFile(path) as tif:
+                self.assertEqual(tiff_calibration(tif.pages[0]),([expected,expected],None))
+        path=self.temp/'ome.tiff'
+        tifffile.imwrite(path,np.zeros((32,32),np.uint8),metadata=None,
+            description='<Pixels PhysicalSizeX="250" PhysicalSizeXUnit="nm" PhysicalSizeY="0.5"/>')
+        with tifffile.TiffFile(path) as tif:
+            self.assertEqual(tiff_calibration(tif.pages[0]),([.25,.5],None))
+
     def test_fluorescence(self):
         path = self.temp/'test.qptiff'
         with tifffile.TiffWriter(path) as t:
@@ -64,8 +93,16 @@ class Core(unittest.TestCase):
         s = self.store.get(self.store.add(path))
         self.assertEqual(s.channels, 2)
         self.assertEqual(s.levels, 2)
+        self.assertEqual([layer['downsample'] for layer in s.info()['pyramid']], [1,2])
         self.assertEqual(s.read(10, 1, 1, '1,0').getpixel((2, 2)), (30, 70, 200))
         self.assertEqual(s.read(9, 0, 0, '0,1').getpixel((2, 2)), (2, 40, 8))
+
+    def test_nuclei_centers_only(self):
+        raw={'properties':{'nucleus_info':{'A':{'type':1,'color':[255,0,0]}}},
+             'nucleus_info':{'type':[1],'center':[[8,9]]}}
+        decoded=data.LegacyResults(io.BytesIO(data.nuclei_file(raw))).load()
+        self.assertNotIn('contour',decoded['nucleus_info'])
+        self.assertEqual(decoded['nucleus_info']['center'].tolist(),[[8,9]])
 
     def test_results_roundtrip(self):
         raw = {'properties': {'nucleus_info': {'细胞': {'type': 1, 'color': [0, 10, 255]}}},

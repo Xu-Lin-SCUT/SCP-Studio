@@ -107,12 +107,12 @@ export class Record {
   replaceItems(fn) {
     this.change(fn, true);
   }
-  change(fn, replaceOnly = false) {
+  change(fn, replaceOnly = false, onHistory = null) {
     const previous = this.data;
     this.data = replaceOnly
       ? { ...previous, items: previous.items.slice(), cats: { ...previous.cats } }
       : structuredClone(previous);
-    this.past.push(previous);
+    this.past.push({data:previous, onHistory});
     if (this.past.length > 50) this.past.shift();
     this.future = [];
     fn();
@@ -122,8 +122,10 @@ export class Record {
     const src = redo ? this.future : this.past,
       dst = redo ? this.past : this.future;
     if (!src.length) return;
-    dst.push(this.data);
-    this.data = src.pop();
+    const entry = src.pop();
+    dst.push({data:this.data, onHistory:entry.onHistory});
+    this.data = entry.data;
+    entry.onHistory?.(redo);
     this.sel = -1;
     this.save();
   }

@@ -126,3 +126,14 @@ export function init() {
   });
   on("close", close);
 }
+
+export function formatMPP(values, step = 1) {
+  if (!values?.some(v => v > 0)) return "未知";
+  const [x,y] = values.map(v => v > 0 ? String(Number((v*step).toPrecision(5))) : "—");
+  return (x === y ? x : x + " / " + y) + " µm/px";
+}
+export function equivalentPower(values) {
+  const [x,y] = values;
+  if (!(x > 0 && y > 0) || Math.max(x,y)/Math.min(x,y) > 1.05) return null;
+  return 10 / Math.sqrt(x*y);
+}

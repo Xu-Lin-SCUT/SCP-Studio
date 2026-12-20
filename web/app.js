@@ -131,6 +131,7 @@ const app = {
             '"><button data-doc="' +
             i +
             '"><b>' +
+            (s.left.meta.sample ? "示例 · " : "") +
             esc(name.split(".").at(-1).toUpperCase()) +
             '</b><span class="cut">' +
             esc(name) +
@@ -171,6 +172,7 @@ const app = {
             $("#saved").textContent =
             $("#scale").textContent =
               "";
+          $("#sourceScale").hidden = true;
           this.library();
           return;
         }
@@ -225,6 +227,7 @@ const app = {
     if (this.tab === "layers") p.results.panel(p);
     if (this.tab === "info") info(this);
     $("#panel").scrollTop = scroll;
+    p.updateScale();
     p.redraw();
     this.other(p)?.redraw();
   },
@@ -464,7 +467,7 @@ function bind() {
   $("#tools").innerHTML =
     tools
       .map((t, i) =>
-        button("tool" + i, symbols[i], t + (i === 1 ? " · 右键设置尺寸" : "")),
+        button("tool" + i, symbols[i], t + (i === 1 ? " · 右键设置尺寸" : i === 5 ? " · 选中已有标注，拖动控制点修改" : "")),
       )
       .join("") +
     "<hr>" +
@@ -497,20 +500,25 @@ function bind() {
   on("home", () => app.active?.fullView());
   $("#mag").oninput = (e) => {
     const p = app.active;
-    if (p?.ready && p.meta.power) {
-      p.goto(p.center(), Number(e.target.value) / p.meta.power);
+    if (p?.ready && p.power) {
+      p.goto(p.center(), Number(e.target.value) / p.power);
       p.changed();
     }
   };
+  on("sourceScale", () => {
+    app.tab = "info";
+    app.refresh();
+    $("#sourceLevels")?.scrollIntoView({block:"nearest"});
+  });
   on("scale", (e) => {
     const p = app.active;
     if (!p?.ready) return;
-    const power = p.meta.power;
+    const power = p.power;
     popup(
       e,
       (power ? [1, 2, 4, 5, 10, 20, 40] : [10, 25, 50, 100, 200, 400]).map(
         (n) => [
-          n + (power ? "×" : "%"),
+          (power && !p.meta.power ? "≈" : "") + n + (power ? "×" : "%"),
           () => p.zoom(n / (power || 100) / p.factor()),
         ],
       ),

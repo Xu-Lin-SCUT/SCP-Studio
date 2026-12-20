@@ -58,6 +58,16 @@ export class Results {
   groups = [];
   raw = { properties: {} };
   alpha = 0.48;
+  nucleusRevision = 0;
+  exportedRevision = 0;
+  nextRevision = 0;
+  get dirty() { return this.nucleusRevision !== this.exportedRevision; }
+  setNucleus(group, index, value, revision) {
+    group.types.get(typeKey(group.key, group.data.type[index])).count--;
+    group.data.type[index] = value;
+    group.types.get(typeKey(group.key, value)).count++;
+    this.nucleusRevision = revision;
+  }
   async importFile(p, key = "all", paired = false) {
     if (
       !confirm(
@@ -81,7 +91,6 @@ export class Results {
     )
       return;
     this.load(data);
-    if (data.nucleus_info) this.dirty = false;
     p.app.refresh();
   }
   load(raw) {
@@ -137,6 +146,7 @@ export class Results {
       group.count = count;
       for (const t of data.type || data.diff_array) {
         const l = group.types.get(typeKey(key, t));
+        if (!l && key === "nucleus_info") throw Error("细胞核类别未在图层属性中定义");
         if (l) l.count++;
       }
       if (!group.region)
@@ -152,6 +162,8 @@ export class Results {
     }
     if (!layers.length) throw Error("未找到可显示的 SCP 结果图层");
     const keys = new Set(layers.map((l) => l.key));
+    if (keys.has("nucleus_info"))
+      this.nucleusRevision = this.exportedRevision = ++this.nextRevision;
     this.groups = this.groups.filter((g) => !keys.has(g.key)).concat(groups);
     this.layers = this.layers.filter((l) => !keys.has(l.key)).concat(layers);
     this.raw = {
@@ -260,38 +272,45 @@ export class Results {
     all("[data-n]").forEach(
       (b, k) =>
         (b.onclick = () => {
-          g.types.get(typeKey(g.key, g.data.type[idx])).count--;
           const { type: replacement, color } = Object.values(props)[k];
-          g.data.type[idx] = Array.isArray(g.data.type[idx])
-            ? [-replacement]
-            : -replacement;
-          g.types.get(String(replacement)).count++;
+          const before = g.data.type[idx];
+          if (Number(replacement) === Math.abs(Number(before))) return close();
+          const after = Array.isArray(before) ? [-replacement] : -replacement;
+          const previous = this.nucleusRevision, next = ++this.nextRevision;
           const location = g.data.contour?.[idx]?.map(point),
             type = Object.keys(props)[k],
             r = p.rec;
-          if (location?.length >= 3)
-            r.change(() => {
-              if (!Object.hasOwn(r.cats, type))
-                Object.defineProperty(r.cats, type, {
-                  value: [...color.slice(0, 3), 255],
-                  writable: true,
-                  enumerable: true,
-                  configurable: true,
-                });
-              const mark = {
-                tool: "多边形",
-                location,
-                type,
-                color: r.cats[type],
-                nucleusIndex: idx,
-              };
-              const old = r.items.findIndex((a) => a.nucleusIndex === idx);
-              if (old >= 0) {
-                r.items[old] = mark;
-                r.sel = old;
-              } else r.sel = r.items.push(mark) - 1;
-            });
-          this.dirty = true;
+          // History must not retain large result buffers or modify a newly imported layer.
+          const owner = new WeakRef(this), group = new WeakRef(g);
+          const apply = redo => {
+            const results = owner.deref(), target = group.deref();
+            if (results && target && results.groups.includes(target))
+              results.setNucleus(target,idx,redo ? after : before,redo ? next : previous);
+          };
+          r.change(() => {
+            apply(true);
+            if (!location || location.length < 3) return;
+            if (!Object.hasOwn(r.cats, type))
+              Object.defineProperty(r.cats, type, {
+                value: [...color.slice(0, 3), 255],
+                writable: true,
+                enumerable: true,
+                configurable: true,
+              });
+            const mark = {
+              tool: "多边形",
+              location,
+              type,
+              color: r.cats[type],
+              nucleusIndex: idx,
+            };
+            const old = r.items.findIndex((a) => a.nucleusIndex === idx &&
+              JSON.stringify(a.location) === JSON.stringify(location));
+            if (old >= 0) {
+              r.items[old] = mark;
+              r.sel = old;
+            } else r.sel = r.items.push(mark) - 1;
+          }, true, apply);
           close();
           p.app.refresh();
           toast("已修改，请在图层面板导出细胞核");
@@ -304,11 +323,11 @@ export class Results {
       '<div class="block"><h3>分析结果</h3><div class="row" style="margin-top:12px">' +
       button("json", "upload", "", "导入 JSON", "line grow") +
       button("pkl", "database", "", "导入 PKL", "line grow") +
-      '</div><p class="muted" style="margin-top:10px">可同时加载热图、区域、细胞核及差异标记。双击核中心修改分类。</p></div>' +
+      '</div><p class="muted" style="margin-top:10px">导入已有的分析结果，叠加热图、区域、细胞核及差异标记。切到移动工具后双击核中心修改分类。</p></div>' +
       '<div class="block"><div class="row">' +
       button("resultDir", "folder-open", "", "结果目录", "line grow") +
       button("autoResult", "file-check-2", "", "同名 PKL", "line grow") +
-      '</div><h3 style="margin-top:12px">结果图层</h3>' +
+      '</div><p class="muted" style="overflow-wrap:anywhere">在本机结果目录中查找 ' + esc(stem(p.meta.name)) + '.pkl</p><h3 style="margin-top:12px">结果图层</h3>' +
       this.layers
         .map(
           (l, i) =>
@@ -346,10 +365,10 @@ export class Results {
         .map(
           (key, i) =>
             '<label class="field">' +
-            ["边长 (px)", "步长 (px)", "不透明度"][i] +
+            ["边长 (px)", "步长 (px)", '<span style="white-space:nowrap">不透明度</span>'][i] +
             '<input type="' +
             (i === 2 ? 'range" min="0" max="1" step=".01' : 'number" min="1') +
-            '" id="g' +
+            '" style="width:55%" id="g' +
             key +
             '" value="' +
             grid[key] +
@@ -366,7 +385,6 @@ export class Results {
         )
           return;
         this.load(data);
-        if (data.nucleus_info) this.dirty = false;
         this.panel(p);
         p.redraw();
       }
@@ -381,6 +399,7 @@ export class Results {
     });
     on("autoResult", () => this.importFile(p, "all", true));
     on("nexport", async () => {
+      const revision = this.nucleusRevision;
       download(
         stem(p.meta.name) + "_nucleus.pkl",
         await api(
@@ -392,7 +411,7 @@ export class Results {
           true,
         ),
       );
-      this.dirty = false;
+      if (revision === this.nucleusRevision) this.exportedRevision = revision;
     });
     all("[data-layer]").forEach(
       (b, i) =>

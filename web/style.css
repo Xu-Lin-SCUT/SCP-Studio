@@ -734,8 +734,15 @@ article p {
     height: 78px;
   }
 }
+#workspace {
+  --mag-right: 18px;
+  --mag-width: 38px;
+}
 .magControl {
-  right: 18px;
+  display: flex;
+  align-items: center;
+  width: var(--mag-width);
+  right: var(--mag-right);
   top: 62px;
   flex-direction: column;
   padding: 9px 6px;
@@ -830,5 +837,36 @@ article p {
   .tileStatus[data-state="loading"]::before { animation: tilePulse 1s ease-in-out infinite alternate; }
 }
 @keyframes tilePulse { to { opacity: .25; } }
-.pane:has(.paneName:not([hidden]), .buildHint) .tileStatus { top: 46px; right: 60px; }
+/* The shared slider overlays only the rightmost visible pane. */
+@media (min-height: 571px) {
+  #workspace:has(.magControl:not([hidden])) .pane:not(:has(~ .pane:not([hidden]))) .tileStatus {
+    right: calc(var(--mag-right) + var(--mag-width) + 12px);
+  }
+}
+.pane:has(.paneName:not([hidden]), .buildHint) .tileStatus { top: 48px; }
+@media (max-height: 560px) {
+  #panes .pane .tileStatus { top: 76px; }
+}
 .pane:has(.tileStatus:not([hidden])) .retryTile:not([hidden]) { top: 84px; }
+
+.scaleReadout { display: grid; justify-items: center; }
+.scaleReadout:has(#sourceScale:not([hidden])) #scale { height: 21px; }
+#sourceScale {
+  font-size: 11px;
+  color: #096761;
+  padding: 0 4px;
+  height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.levelRow {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 7px 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.levelRow strong { color: var(--green); }
+.levelRow small { flex-basis: 100%; }
+#sourceLevels > small { display: block; margin-top: 8px; }

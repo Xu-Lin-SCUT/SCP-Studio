@@ -99,7 +99,8 @@ def nuclei_file(data):
     props = data['properties']['nucleus_info']
     info = data['nucleus_info']
     result = {k: np.asarray(info[k]) for k in ['center', 'type']}
-    result['contour'] = np.array([np.asarray(c) for c in info['contour']], dtype=object)
+    if info.get('contour') is not None:
+        result['contour'] = np.array([np.asarray(c) for c in info['contour']], dtype=object)
     for item in props.values():
         item['number'] = int((np.abs(result['type']) == item['type']).sum())
     return pickle.dumps(dict(properties=dict(nucleus_info=props), nucleus_info=result), protocol=4)
