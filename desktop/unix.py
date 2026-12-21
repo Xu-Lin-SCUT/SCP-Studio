@@ -35,25 +35,31 @@ def main():
     http = server.Server(('127.0.0.1', 0), server.Handler)
     url = f'http://127.0.0.1:{http.server_port}/'
 
-    def browse(kind):
+    def browse(kind,name=None):
         result = Future()
-        work.put((kind, result))
+        work.put((kind, result, name))
         return result.result(timeout=600)
 
     def pump():
         try:
-            kind, result = work.get_nowait()
+            kind, result, name = work.get_nowait()
         except queue.Empty:
             window.after(100, pump)
             return
         try:
             window.lift()
-            if kind == 'folder':
-                choice = filedialog.askdirectory(parent=window, title='选择目录')
+            scope='localExport' if name else 'localResults' if kind in ('results','resultFolder') else 'localSlides'
+            initial=server.picker_dir(scope)
+            opts={'initialdir':initial} if initial and os.path.isdir(initial) else {}
+            if kind=='save':
+                choice=filedialog.asksaveasfilename(parent=window,initialfile=name,
+                    defaultextension=Path(name).suffix,title='导出到本机',**opts)
+            elif kind in ('folder','resultFolder'):
+                choice = filedialog.askdirectory(parent=window, title='选择目录',**opts)
             else:
                 types = [('PKL', '*.pkl')] if kind=='results' else [
                     ('Slides', tuple('*'+ext for ext in sorted(EXT))), ('All', '*')]
-                choice = filedialog.askopenfilename(parent=window, title='选择文件', filetypes=types)
+                choice = filedialog.askopenfilename(parent=window, title='选择文件', filetypes=types,**opts)
             result.set_result(choice or '')
         except Exception as e:
             result.set_exception(e)
@@ -71,6 +77,7 @@ def main():
             window.destroy()
 
     server.browse = browse
+    server.save_dialog = lambda name: browse('save',name)
     tk.Label(window,text='SCP Studio',font=('Helvetica',20,'bold'),fg='#007e72').pack(pady=(20,8))
     tk.Label(window,text='阅片时请保留此窗口。关闭网页后可在这里重新打开。').pack(padx=28)
     entry = tk.Entry(window,width=34,justify='center')
@@ -82,6 +89,8 @@ def main():
     threading.Thread(target=http.serve_forever,daemon=True).start()
     window.after(100,pump)
     if '--integration-test' in sys.argv:
+        from scp.compute import bundle
+        assert len(bundle())>4000000
         Path(os.environ['SCP_TEST_URL_FILE']).write_text(url)
     else:
         window.after(200,launch)

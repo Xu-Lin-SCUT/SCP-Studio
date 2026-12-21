@@ -1,3 +1,7 @@
+import { inferenceDialog, heatDialog } from "./inference.js";
+import { computeDialog } from "./compute.js";
+import { importDocument } from "./sidebar.js";
+import { remoteBrowser, remoteSave } from "./remote.js";
 import {
   api,
   button,
@@ -84,14 +88,7 @@ export class Results {
         properties: { [key]: data.properties?.[key] },
         [key]: data[key],
       };
-    if (
-      this.dirty &&
-      data.nucleus_info &&
-      !confirm("替换尚未导出的细胞核修改？")
-    )
-      return;
-    this.load(data);
-    p.app.refresh();
+    importDocument(p.app,p,data);
   }
   load(raw) {
     if (!raw?.properties) throw Error("缺少 properties");
@@ -109,6 +106,7 @@ export class Results {
             title,
             map: heatmap(map),
             step: Number(props.downsample) || 1,
+            x: props.x ?? 0, y: props.y ?? 0, width: props.width, height: props.height, tiled: !!props.tiles,
             show: !layers.some((l) => l.key === key),
           });
         continue;
@@ -190,8 +188,18 @@ export class Results {
     ctx.scale(f, f);
     ctx.globalAlpha = this.alpha;
     for (const l of this.layers)
-      if (l.map && l.show)
-        ctx.drawImage(l.map, 0, 0, l.map.width * l.step, l.map.height * l.step);
+      if (l.map && l.show) {
+        ctx.save();
+        if(l.tiled){
+          ctx.beginPath();
+          ctx.rect(l.x,l.y,l.width,l.height);
+          ctx.clip();
+          ctx.imageSmoothingEnabled=false;
+        }
+        ctx.drawImage(l.map,l.x,l.y,l.tiled?l.map.width*l.step:(l.width??l.map.width*l.step),
+          l.tiled?l.map.height*l.step:(l.height??l.map.height*l.step));
+        ctx.restore();
+      }
     ctx.globalAlpha = 1;
     ctx.lineWidth = 1.5 / f;
     for (const g of this.groups) {
@@ -317,13 +325,30 @@ export class Results {
         }),
     );
   }
+  async exportNuclei(p,remote=false) {
+    const revision = this.nucleusRevision;
+    const name = stem(p.meta.name) + "_nucleus.pkl";
+    const bytes = await api("nuclei",{
+      properties:{nucleus_info:this.raw.properties.nucleus_info},
+      nucleus_info:this.raw.nucleus_info,
+    },true);
+    const done = () => {
+      if (revision === this.nucleusRevision) this.exportedRevision = revision;
+    };
+    if (remote) return remoteSave(p.app,name,bytes,done);
+    if (await download(name,bytes)) done();
+  }
   panel(p) {
     const grid = p.grid;
     $("#panel").innerHTML =
+      '<div class="block">'+button("inference","","使用本机 CPU 运行预训练模型","模型推理 · 细胞核分割","primary wide")+
+      (p.meta.remote?button("computeJob","","计算节点直接读取原片","服务器推理 · 整片 / 区域","line wide")+
+        button("heatJob","","旧版图块上传模式","Slurm · 局部核热图","line wide"):"")+'</div>'+
       '<div class="block"><h3>分析结果</h3><div class="row" style="margin-top:12px">' +
       button("json", "upload", "", "导入 JSON", "line grow") +
       button("pkl", "database", "", "导入 PKL", "line grow") +
-      '</div><p class="muted" style="margin-top:10px">导入已有的分析结果，叠加热图、区域、细胞核及差异标记。切到移动工具后双击核中心修改分类。</p></div>' +
+      '</div>' + button("sshResults","","","从 SSH 导入 JSON / PKL","line wide") +
+      '<p class="muted" style="margin-top:10px">自动识别标注和分析结果 JSON。标注会切换到「标注」页，分析结果在此叠加显示。切到移动工具后双击核中心修改分类。</p></div>' +
       '<div class="block"><div class="row">' +
       button("resultDir", "folder-open", "", "结果目录", "line grow") +
       button("autoResult", "file-check-2", "", "同名 PKL", "line grow") +
@@ -351,7 +376,7 @@ export class Results {
           '"></label>'
         : "") +
       (this.raw.nucleus_info
-        ? button("nexport", "download", "", "导出细胞核 PKL", "line wide")
+        ? button("nexport", "download", "", "导出细胞核 PKL", "line wide") + button("nssh","","","导出细胞核到服务器","line wide")
         : "") +
       (this.raw.status
         ? '<p class="muted" style="overflow-wrap:anywhere">' +
@@ -376,43 +401,23 @@ export class Results {
         )
         .join("") +
       "</div>";
-    const apply = (data) => {
-      if (data) {
-        if (
-          this.dirty &&
-          data.nucleus_info &&
-          !confirm("替换尚未导出的细胞核修改？")
-        )
-          return;
-        this.load(data);
-        this.panel(p);
-        p.redraw();
-      }
-    };
-    on("json", () =>
-      pick(".json", async (f) => apply(JSON.parse(await f.text()))),
-    );
+    const apply = data => importDocument(p.app, p, data);
+    on("inference",()=>inferenceDialog(p,apply));
+    on("heatJob",()=>heatDialog(p,apply));
+    on("computeJob",async()=>{
+      const {active}=await api("ssh/options",{slideId:p.meta.id});
+      if(p.app.active===p)computeDialog(active,p,apply);
+    });
+    on("json", () => pick(".json", async f => apply(JSON.parse(await f.text()))));
+    on("sshResults", () => remoteBrowser(p.app, "results", apply));
     on("pkl", () => this.importFile(p));
     on("resultDir", async () => {
       const s = await api("result-folder", {});
       if (s.folder) toast("结果目录 " + s.folder);
     });
     on("autoResult", () => this.importFile(p, "all", true));
-    on("nexport", async () => {
-      const revision = this.nucleusRevision;
-      download(
-        stem(p.meta.name) + "_nucleus.pkl",
-        await api(
-          "nuclei",
-          {
-            properties: { nucleus_info: this.raw.properties.nucleus_info },
-            nucleus_info: this.raw.nucleus_info,
-          },
-          true,
-        ),
-      );
-      if (revision === this.nucleusRevision) this.exportedRevision = revision;
-    });
+    on("nexport", () => this.exportNuclei(p));
+    on("nssh", () => this.exportNuclei(p,true));
     all("[data-layer]").forEach(
       (b, i) =>
         (b.onchange = () => {

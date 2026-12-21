@@ -1,3 +1,4 @@
+import { transferDialog } from "./transfer.js";
 import { remoteBrowser } from "./remote.js";
 import {
   api,
@@ -19,7 +20,7 @@ import {
 } from "./ui.js";
 import { Record, tools } from "./marks.js";
 import { Pane } from "./viewer.js";
-import { marks, info, exportMarks, remove, fixed } from "./sidebar.js";
+import { marks, info, exportOptions, exportMarks, remove, fixed } from "./sidebar.js";
 import { benchmark } from "./benchmark.js";
 
 const identity = [
@@ -80,6 +81,7 @@ const app = {
     if (!r) {
       const meta = await api("slide/" + id);
       if (request !== this.openRequest || (pair && main !== this.current)) return;
+      if (meta.missingBlocks) toast("KFB 有 " + meta.missingBlocks + " 个图块位置缺少索引，局部可能无法显示，请核对原片");
       r = new Record(meta, (only) => this.refresh(only), this.categories);
       this.docs.set(id, r);
     }
@@ -251,6 +253,7 @@ const app = {
         button("reload", "refresh-cw", "刷新") +
         '</div><p id="dir" class="muted cut"></p><input id="search" class="wide" placeholder="按文件名搜索"><div id="files"></div><hr><div class="row">' +
         button("tasks", "clipboard-list", "", "导入任务表") +
+        button("sshTasks","","","SSH 任务表") +
         button("saveTasks", "download", "", "导出进度") +
         "</div><small>支持原版已标注 / 待标注 JSON。双击文件打开。</small>",
     );
@@ -321,9 +324,7 @@ const app = {
       if ($("#files") && $("dialog").open) reload();
       else clearInterval(watch);
     }, 5000));
-    on("tasks", () =>
-      pick(".json", async (f) => {
-        const t = JSON.parse(await f.text());
+    const applyTasks = t => {
         if (
           !t ||
           Array.isArray(t) ||
@@ -333,9 +334,10 @@ const app = {
           return alert("任务格式错误");
         this.tasks = t;
         this.saveTasks();
-        render();
-      }),
-    );
+        if ($("#files")) render();
+    };
+    on("tasks",()=>pick(".json",async f=>applyTasks(JSON.parse(await f.text()))));
+    on("sshTasks",()=>remoteBrowser(this,"tasks",applyTasks));
     on("saveTasks", () => download("slide_info.json", this.tasks));
   },
   pairbar() {
@@ -361,7 +363,9 @@ const app = {
           this.link ? "on" : "",
         ) +
         button("match", "crosshair", "", "手动配准") +
+        (this.link ? button("transfer","","将标注复制到另一张切片","迁移标注","primary") : "") +
         button("readMatrix", "upload", "", "读取 NPY") +
+        button("sshMatrix","","","SSH 矩阵") +
         (this.link ? button("writeMatrix", "download", "", "矩阵") : "") +
         '<div class="grow"></div>' +
         button("hide", "x", "隐藏副图");
@@ -396,6 +400,8 @@ const app = {
       this.connect(data);
       toast("配准点均方根误差 " + data.error.toFixed(2) + " px");
     });
+    on("transfer",()=>transferDialog(this));
+    on("sshMatrix",()=>remoteBrowser(this,"matrix",data=>this.connect(data)));
     on("readMatrix", () =>
       pick(".npy", async (f) =>
         this.connect(await api("matrix/read", await f.arrayBuffer())),
@@ -442,7 +448,7 @@ const app = {
       ["颜色空间变换", act(2)],
       ["设置热图权重", act(1)],
       ["矩形尺寸设置", () => fixed(this)],
-      ["导出标注 (Ctrl+S)", () => exportMarks(this)],
+      ["导出标注", () => exportOptions(this)],
     ]);
   },
 };
@@ -526,7 +532,7 @@ function bind() {
   });
   on("capture", () => app.active?.capture());
   on("full", fullscreen);
-  on("save", () => app.active && exportMarks(app));
+  on("save", () => app.active && exportOptions(app));
   on("compare", (e) => {
     if (!app.main) return;
     popup(e, [
@@ -578,7 +584,7 @@ function bind() {
   on("help", () =>
     modal(
       "阅片操作",
-      "<p>左键拖动切片，滚轮以鼠标位置为中心缩放。点击下方倍率切换，右下角缩略图可跳转。右键打开常用菜单。</p><p>先选标注类别。固定框以左上角定位，右键工具设置尺寸。矩形拖动创建，面积需大于 128² px。多边形逐点点击或按住左键描边，点回起点、双击末点、按 Enter 或点击完成闭合。Esc 取消当前轮廓。</p><p>测量需长于 10 μm。使用修改工具拖动控制点。双窗配准时左右依次双击对应位置，各选至少四点。</p><p>Esc 取消绘制　Delete 删除选中项<br>Ctrl+S 导出标注　Ctrl+Z / Y 撤销 / 重做<br>Q 全屏　1–4 切换类别</p><small>科研阅片工具。草稿保存在本机，细胞核修改请另行导出。</small>",
+      "<p>左键拖动切片，滚轮以鼠标位置为中心缩放。点击下方倍率切换，右下角缩略图可跳转。右键打开常用菜单。</p><p>先选标注类别。固定框以左上角定位，右键工具设置尺寸。矩形拖动创建，面积需大于 128² px。多边形逐点点击或按住左键描边，点回起点、双击末点、按 Enter 或点击完成闭合。Esc 取消当前轮廓。</p><p>测量需长于 10 μm。使用修改工具拖动控制点。双窗配准时左右依次双击对应位置，各选至少四点。</p><p>Esc 取消绘制　Delete 删除选中项<br>Ctrl+S 快速保存标注 JSON　Ctrl+Z / Y 撤销 / 重做<br>Q 全屏　1–4 切换类别</p><small>科研阅片工具。草稿保存在本机，细胞核修改请另行导出。</small>",
     ),
   );
   document.addEventListener("keydown", (e) => {

@@ -1,7 +1,7 @@
 name: Portable Unix
 on:
   push:
-    branches: [portable/unix-rc11]
+    branches: [portable/unix-rc16]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      NAME: SCP-Studio-${{ matrix.target }}-0.3.1-rc11
+      NAME: SCP-Studio-${{ matrix.target }}-0.3.1-rc16
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +39,8 @@ jobs:
         run: python desktop/build_unix.py
       - name: Test local slides and SSH
         run: |
+          python -m unittest discover -s tests -p 'test_reuse.py'
+          python -m unittest discover -s tests -p 'test_compute.py'
           python tests/sftp_integration.py
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a python tests/unix_package.py "dist/SCP Studio/SCP Studio"
@@ -49,10 +51,12 @@ jobs:
         run: |
           mkdir -p output
           if [[ "$RUNNER_OS" == Linux ]]; then
+            cp docs/服务器推理.md "dist/SCP Studio/"
             cp desktop/UNIX.md "dist/SCP Studio/README.md"
             tar -C dist -czf "output/$NAME.tar.gz" "SCP Studio"
           else
             mkdir bundle
+            cp docs/服务器推理.md bundle/
             cp desktop/UNIX.md bundle/README.md
             ditto "dist/SCP Studio.app" "bundle/SCP Studio.app"
             codesign --verify --deep --strict "bundle/SCP Studio.app"

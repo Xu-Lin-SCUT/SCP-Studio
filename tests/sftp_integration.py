@@ -32,6 +32,7 @@ def check(directory, port, known):
         assert conn.sftp_only and home == '/', home
         rows = conn.call('list',home)
         assert ['图像.png',False] in rows, rows
+        assert ['sample.kfb',False] in rows
         for name, folder in rows:
             if folder or name == 'boxes_1.dcm':
                 continue
@@ -59,13 +60,73 @@ def check(directory, port, known):
                 continue
             local = store.get(store.add(directory/name))
             assert (slide.w,slide.h)==(local.w,local.h)
-            assert info["levels"]==local.info()["levels"]==1
+            assert info["levels"]==local.info()["levels"]==(12 if name.endswith('.kfb') else 1)
+            if name.endswith('.kfb'):
+                for mode in ('rgb','h','e','dab','norm'):
+                    np.testing.assert_array_equal(np.asarray(slide.read(11,0,0,mode)),
+                                                  np.asarray(local.read(11,0,0,mode)))
             assert info["mpp"]==local.mpp
             tile = slide.read(slide.maxlevel,0,0,'rgb')
             expected = local.read(local.max_level,0,0,'rgb')
             np.testing.assert_array_equal(np.asarray(tile),np.asarray(expected))
             print(name,info['vendor'],tile.size,flush=True)
             del slide,local
+        import pickle
+        from server import import_ssh
+        (directory/'标注.json').write_bytes(b'{"annotation":{}}')
+        (directory/'result.pkl').write_bytes(pickle.dumps({'type':[1]}))
+        np.save(directory/'matrix.npy',np.eye(3))
+        assert any(entry[0]=='标注.json' for entry in conn.call('companions','/'))
+        for kind in ('marks','results','tasks'):
+            assert import_ssh(conn,'/标注.json',kind)=={'annotation':{}}
+        assert import_ssh(conn,'/matrix.npy','matrix')['matrix']==np.eye(3).tolist()
+        try:
+            import_ssh(conn,'/result.pkl','results')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('PKL trust confirmation missing')
+        assert import_ssh(conn,'/result.pkl','results',True)=={'type':[1]}
+        print('SFTP JSON, trusted PKL and matrix import OK')
+        exported=b'{"note":"'+b'x'*800000+b'"}'
+        conn.export_new('/标注 保存.json',exported)
+        assert import_ssh(conn,'/标注 保存.json','marks')['note']=='x'*800000
+        try:
+            conn.export_new('/标注 保存.json',b'{}')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Export overwrote an existing file')
+        assert (directory/'标注 保存.json').read_bytes()==exported
+        assert not list(directory.glob('.scp-*.part'))
+        from scp.data import annotation_pkl
+        doc=dict(kind='nucleus_info',color_and_type={'核':[50,120,5,255]},
+                 annotation={'1':dict(tool='多边形',type='核',location=[[0,0],[9,0],[0,9]])})
+        conn.export_new('/自绘.pkl',annotation_pkl(doc))
+        loaded=import_ssh(conn,'/自绘.pkl','results',True)
+        assert loaded['nucleus_info']['center'].tolist()==[[3.,3.]]
+        print('SFTP export, collision, JSON and manual nucleus PKL readback OK')
+        from scp.exchange import export,SUFFIX
+        from io import BytesIO
+        image=Remote(conn,'/图像.png')
+        doc['annotation']['1']['location']=[[5,6],[78,9],[30,82]]
+        for fmt,ext in SUFFIX.items():
+            opts=dict(doc=doc,format=fmt,mapping={'核':1},size=256,limit=2,split='auto')
+            dest='/example-'+fmt+'.'+ext
+            conn.export_new(dest,export(image,opts))
+            if fmt=='pkl':
+                assert len(import_ssh(conn,dest,'results',True)['contour_info']['type'])==1
+            else:
+                imported=import_ssh(conn,dest,'labels',options=dict(name='图像.png',dims=[570,332],index=0))
+                assert len(imported['annotation'])==1
+            opts['dataset']=True
+            buf=export(image,opts)
+            conn.export_new('/'+fmt+'.zip',buf)
+            assert (directory/(fmt+'.zip')).read_bytes()==buf
+            with ZipFile(BytesIO(buf)) as z:
+                assert z.testzip() is None
+                assert 'manifest.json' in z.namelist()
+        print('SFTP: 10 label round trips and 10 dataset ZIPs verified')
         conn.proc.kill()
         conn.proc.wait(timeout=5)
         key = conn.call('stat','/图像.png')
@@ -90,6 +151,8 @@ async def main():
         Remote.cache_dir = Path(tmp)/'overviews'
         directory = Path(tmp)/'slides'
         directory.mkdir()
+        from test_kfb import fixture
+        fixture(directory/'sample.kfb')
         shutil.copy(ROOT/'slides/CMU-1-Small-Region.svs',directory)
         rgb = np.random.default_rng(4).integers(0,256,(332,570,3),dtype=np.uint8)
         for ext in ['png','jpg','jpeg','bmp','webp']:

@@ -38,6 +38,7 @@ def load_osl():
             bind('get_level_dimensions',None,P,I,C.POINTER(L),C.POINTER(L))
             bind('get_level_downsample',D,P,I)
             bind('get_property_value',S,P,S)
+            bind('get_property_names',C.POINTER(S),P)
             bind('read_region',None,P,P,L,L,I,L,L)
             if hasattr(lib,'openslide_get_icc_profile_size'):
                 bind('get_icc_profile_size',L,P)
@@ -75,6 +76,15 @@ def native(p,key,req):
         for k in ('vendor','mpp-x','mpp-y','objective-power','background-color'):
             v=lib.openslide_get_property_value(h,('openslide.'+k).encode())
             if v: props['openslide.'+k]=v.decode('utf8','replace')
+        names=lib.openslide_get_property_names(h)
+        if names:
+            for i in range(16384):
+                key=names[i]
+                if not key:break
+                name=key.decode('utf8','replace')
+                if ('stain' in name.lower() or name.lower() in ('tiff.imagedescription','openslide.comment')) and len(props)<48:
+                    value=lib.openslide_get_property_value(h,key)
+                    if value:props[name]=value[:65536].decode('utf8','replace')
         size=lib.openslide_get_icc_profile_size(h) if hasattr(lib,'openslide_get_icc_profile_size') else 0
         check()
         return json.dumps([levels,props,size]).encode()

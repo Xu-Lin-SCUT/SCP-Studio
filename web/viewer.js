@@ -1,5 +1,6 @@
 import { formatMPP, equivalentPower, api, $, esc, download, stem, hex } from "./ui.js";
-import { Drawing, drawShape } from "./marks.js";
+import { locate } from "./sidebar.js";
+import { Drawing, drawShape, contains } from "./marks.js";
 import { Results } from "./results.js";
 const O = OpenSeadragon;
 // Limit the off-screen backing store on high-DPI monitors. Source tiles stay full resolution.
@@ -194,7 +195,30 @@ export class Pane {
         other.redraw();
       }
     });
+    this.v.addHandler("canvas-click", e => {
+      clearTimeout(this.pickTimer);
+      if (!e.quick || !this.ready || this.hidden || this.tool || app.match || !rec.items.length) return;
+      const xy = this.world(e.position.x,e.position.y);
+      const [x,y] = xy, radius = 5 / this.factor();
+      let hit = -1;
+      rec.forEachIn(x-radius,y-radius,x+radius,y+radius,(a,i) => {
+        if (contains(xy,a,radius)) hit = i;
+      });
+      if (hit<0) return;
+      const item = rec.items[hit];
+      // Give double-click nucleus editing priority over single-click navigation.
+      this.pickTimer = setTimeout(() => {
+        if (this.ready && app.active===this && !app.match && !this.tool && !this.hidden &&
+            rec.items[hit]===item && !$("dialog").open) {
+          app.tab = "marks";
+          locate(app,hit);
+        }
+      },this.results.raw.nucleus_info ? 450 : 0);
+    });
+    for (const event of ["canvas-drag","canvas-scroll"])
+      this.v.addHandler(event,()=>clearTimeout(this.pickTimer));
     root.addEventListener("dblclick", (e) => {
+      clearTimeout(this.pickTimer);
       if (!this.ready || this.tool || e.target.closest(".navigatorBox")) return;
       const xy = this.at(e);
       if (app.match) {
@@ -259,6 +283,7 @@ export class Pane {
         }
         if (progress === 100) {
           this.meta.overviewRevision = 5;
+          if (this.app.active === this && this.app.tab === "info") this.app.refresh();
           this.buildHint.remove();
           hint.textContent = "全图概览 · 点击查看中心原图";
           if (this.quick) this.fullView(false);
@@ -321,6 +346,7 @@ export class Pane {
     });
   }
   destroy() {
+    clearTimeout(this.pickTimer);
     this.ready = false;
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.statusFrame);
@@ -546,7 +572,7 @@ export class Pane {
       ctx.stroke();
     }
   }
-  capture() {
+  capture(save = download) {
     if (!this.ready) return;
     const base = $(".viewer canvas", this.root);
     const c = document.createElement("canvas");
@@ -555,6 +581,6 @@ export class Pane {
     const ctx = c.getContext("2d");
     ctx.drawImage(base, 0, 0);
     ctx.drawImage(this.canvas, 0, 0, c.width, c.height);
-    c.toBlob((blob) => download(stem(this.meta.name) + "_view.png", blob));
+    c.toBlob((blob) => save(stem(this.meta.name) + "_view.png", blob));
   }
 }

@@ -1,3 +1,5 @@
+import { confirmCoordinates } from "./checks.js";
+import { remoteSave } from "./remote.js";
 import {
   $,
   all,
@@ -10,7 +12,6 @@ import {
   modal,
   close,
   download,
-  pick,
   popup,
   toast,
   field,
@@ -20,6 +21,7 @@ import {
   stem,
   api,
 } from "./ui.js";
+import { datasetSettings, labelFile } from "./dataset.js";
 import { validate, tools } from "./marks.js";
 
 function category(app, r, old) {
@@ -33,12 +35,49 @@ function category(app, r, old) {
       esc(old || "") +
       '"><input type="color" id="color" value="' +
       (old ? hex(r.cats[old]) : "#e99031") +
-      '"></div><div class="row">' +
+      '"></div><div class="row"><button id="sampleColor" class="line">从玻片取色</button><span id="colorValue"></span></div><div class="row">' +
       (old ? button("removeCat", "trash-2", "", "删除类别", "danger") : "") +
       '<div class="grow"></div>' +
       button("applyCat", "", "", "确定", "primary") +
       '</div><p id="catError" class="danger"></p>',
   );
+  const colorInput = $("#color");
+  colorInput.oninput = () => $("#colorValue").textContent = colorInput.value.toUpperCase();
+  if (colorInput.value) colorInput.oninput();
+  on("sampleColor", () => {
+    const p = app.active;
+    if (!p?.ready) return toast("请先打开玻片");
+    const dialog = $("dialog");
+    dialog.close();
+    const root = p.root;
+    const old = root.style.cursor;
+    root.classList.add("sampling");
+    function finish() {
+      root.classList.remove("sampling");
+      root.style.cursor = old;
+      document.removeEventListener("pointerdown",sample,true);
+      document.removeEventListener("keydown",cancel,true);
+      dialog.showModal();
+    }
+    function cancel(e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(); }
+    }
+    function sample(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        const canvas = $(".viewer canvas",root), box = canvas.getBoundingClientRect();
+        const x = Math.floor((e.clientX-box.left)*canvas.width/box.width);
+        const y = Math.floor((e.clientY-box.top)*canvas.height/box.height);
+        if (!root.contains(e.target) || x<0 || y<0 || x>=canvas.width || y>=canvas.height) return;
+        const pixel = canvas.getContext("2d").getImageData(x,y,1,1).data;
+        if (pixel[3]) { colorInput.value=hex(Array.from(pixel)); colorInput.oninput(); }
+      } finally { finish(); }
+    }
+    document.addEventListener("pointerdown",sample,true);
+    document.addEventListener("keydown",cancel,true);
+    toast("点击玻片取当前显示颜色，Esc 取消");
+  });
   on("applyCat", () => {
     const k = $("#label").value.trim(),
       color = rgba($("#color").value);
@@ -92,22 +131,35 @@ export function remove(r) {
     r.sel = -1;
   });
 }
-function importMarks(app, review) {
-  const pane = app.active, r = pane.rec;
-  pick(".json", async (f) => {
-    const doc = validate(JSON.parse(await f.text()), r.meta);
-    if (app.active !== pane) return toast("已切换切片，请重新导入标注");
+export function importDocument(app, pane, raw, review = false) {
+  const r = pane.rec;
+  if (app.active !== pane) return toast("已切换切片，请重新导入标注或结果");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw Error("请选择 SCP 标注或分析结果 JSON");
+  if (Object.hasOwn(raw, "annotation") || Object.hasOwn(raw, "color_and_type")) {
+    const doc = validate(raw, r.meta);
+    if (!confirmCoordinates(raw,r.meta)) return;
     if (r.items.length && !confirm("覆盖当前标注？可用 Ctrl+Z 撤销。")) return;
     pane.draw.cancel();
+    app.tab = "marks";
     r.replaceItems(() => {
       Object.assign(r.data, doc);
       r.sel = -1;
       r.cat = Object.keys(doc.cats)[0];
     });
     if (review && r.items.length) locate(app, 0);
-  });
+    toast("已导入 " + r.items.length + " 条标注");
+    return;
+  }
+  if (!raw.properties) throw Error("未识别为 SCP 标注或分析结果。任务表请在切片库导入。");
+  if (review) throw Error("这是分析结果，请选择标注 JSON 进行复核");
+  if (!confirmCoordinates(raw,r.meta)) return;
+  if (pane.results.dirty && raw.nucleus_info && !confirm("替换尚未导出的细胞核修改？")) return;
+  pane.results.load(raw);
+  app.tab = "layers";
+  app.refresh();
 }
-function locate(app, i) {
+export function locate(app, i) {
   const p = app.active,
     r = p.rec,
     a = r.items[i];
@@ -124,18 +176,88 @@ function locate(app, i) {
     t = Math.min(t, y);
     bottom = Math.max(bottom, y);
   }
-  p.goto([(l + right) / 2, (t + bottom) / 2], p.factor());
+  const width = p.root.clientWidth, height = p.root.clientHeight;
+  // Fit the full extent with context. Avoid automatic digital enlargement.
+  const factor = Math.min(1, 0.72 * width / Math.max(1,right-l),
+    0.72 * height / Math.max(1,bottom-t));
+  p.hidden = false;
+  const xy = [(l + right) / 2, (t + bottom) / 2];
+  if (p.ready) p.goto(xy,factor);
+  else p.saved = {xy,f:factor};
   p.changed();
   app.refresh();
   $("#panel .item.active")?.scrollIntoView({ block: "nearest" });
 }
-export function exportMarks(app) {
-  const r = app.active.rec;
-  download(stem(r.meta.name) + "_annotation.json", r.export());
-  if (r.items.length && Object.hasOwn(app.tasks, r.meta.name)) {
-    app.tasks[r.meta.name] = "已标注";
-    app.saveTasks();
+export async function exportMarks(app, saveAs = false, remote = false) {
+  const r = app.active.rec, snapshot = r.data;
+  const name = stem(r.meta.name) + "_annotation.json", doc = r.export();
+  const done = () => {
+    if (r.data === snapshot && r.items.length && Object.hasOwn(app.tasks, r.meta.name)) {
+      app.tasks[r.meta.name] = "已标注";
+      app.saveTasks();
+    }
+  };
+  if (remote) {
+    doc.image_path = r.meta.name;
+    return remoteSave(app, name, doc, done);
   }
+  if (await download(name, doc, saveAs)) done();
+}
+
+export function exportOptions(app) {
+  const p = app.active, r = p.rec, base = stem(r.meta.name);
+  const polygons = r.items.filter(a => a.tool === tools[3]).length;
+  const regions = r.items.filter(a => tools.slice(1,4).includes(a.tool)).length;
+  modal("导出标注与结果", `
+    <label>导出内容<select class="wide" id="exportKind">
+      <option value="marks">手工标注 JSON（${r.items.length} 条）</option>
+      <option value="dataset">数据集 ZIP / 其他标注格式</option>
+      <option value="contour_info" ${regions ? "" : "disabled"}>区域 PKL（${regions} 个区域）</option>
+      <option value="nucleus_info" ${polygons ? "" : "disabled"}>手绘细胞核 PKL（${polygons} 个多边形）</option>
+      ${p.results?.raw.nucleus_info ? '<option value="edited">图层中的细胞核 PKL</option>' : ""}
+      <option value="view">当前视野 PNG</option>
+      <option value="tasks">任务进度 JSON</option>
+      ${app.link ? '<option value="matrix">双窗配准矩阵 NPY</option>' : ""}
+    </select></label>
+    <p class="muted" id="formatHelp"></p>
+    <div id="datasetSettings" hidden></div>
+    <div id="simpleExport"><div class="row"><button id="exportHere" class="line">保存到本机</button>
+    <button id="exportThere" class="primary">导出到服务器</button></div>
+    ${window.chrome?.webview ? "" : '<button id="saveAs" class="line wide">标注 JSON 另存为…</button>'}</div>`);
+  const choice = $("#exportKind");
+  on("saveAs",()=>{close();return exportMarks(app,true);});
+  choice.onchange = () => {
+    const dataset=choice.value==="dataset", settings=$("#datasetSettings");
+    $("#simpleExport").hidden=dataset;
+    if ($("#saveAs")) $("#saveAs").hidden=choice.value!=="marks";
+    settings.hidden=!dataset;
+    if (dataset && !settings.childElementCount) datasetSettings(app,settings,choice);
+    $("#formatHelp").hidden=dataset;
+    $("#formatHelp").textContent = ({
+    marks:"保留类别、几何形状、描述和测量。需要继续编辑时选 JSON。",
+    contour_info:"每个矩形或多边形生成一个区域，保留类别和颜色，忽略测量线。在图层中打开。",
+    nucleus_info:"每个多边形会被当作一个细胞核并计算质心。仅当所有多边形都逐核描绘时使用。忽略矩形和测量线，不会自动分割。",
+    edited:"保存分析图层中的细胞核及改类结果。",
+    view:"保存当前显示的玻片和叠加标注。",
+    tasks:"导出切片库的任务进度。",
+    matrix:"保存当前双窗的配准矩阵。"
+  })[choice.value] || "";
+  };
+  choice.onchange();
+  async function run(remote) {
+    const kind = choice.value;
+    close();
+    if (kind==="marks") return exportMarks(app,false,remote);
+    if (kind==="edited") return p.results.exportNuclei(p,remote);
+    const save = (name,value) => remote ? remoteSave(app,name,value) : download(name,value);
+    if (kind==="view") return p.capture(save);
+    if (kind==="tasks") return save("slide_info.json",app.tasks);
+    if (kind==="matrix") return save("registration.npy",await api("matrix",app.link,true));
+    const bytes = await api("annotation-pkl",{...r.export(),kind},true);
+    return save(base + (kind==="nucleus_info" ? "_nucleus.pkl" : "_regions.pkl"),bytes);
+  }
+  on("exportHere",()=>run(false));
+  on("exportThere",()=>run(true));
 }
 export function fixed(app) {
   modal(
@@ -274,9 +396,10 @@ export function marks(app) {
         icon("square-dashed") +
         "<strong>暂无标注</strong><small>选择左侧工具，在切片上绘制区域</small></div>") +
     '</div><div class="bottom"><div class="row">' +
-    button("import", "upload", "", "导入标注", "line") +
-    button("review", "file-check-2", "", "导入复核", "line") +
-    "</div></div>";
+    button("import","upload","","导入标注","line grow") +
+    button("exportOptions","download","","导出标注","line grow") + "</div></div>";
+  on("import",()=>labelFile(app,(doc,review)=>importDocument(app,p,doc,review)));
+  on("exportOptions",()=>exportOptions(app));
   all("[data-cat]").forEach((el, i) => {
     el.oncontextmenu = (e) => {
       e.preventDefault();
@@ -354,8 +477,6 @@ export function marks(app) {
       r.replaceItems(() => {
         r.items[r.sel] = { ...sel, type: cats[+e.target.value] };
       });
-  on("import", () => importMarks(app, false));
-  on("review", () => importMarks(app, true));
 }
 export function info(app) {
   const p = app.active,
@@ -364,11 +485,12 @@ export function info(app) {
   const options = {
     rgb: "原始 RGB",
     h: "苏木精 Hematoxylin",
+    e: "伊红 Eosin",
     dab: "DAB",
     norm: "HE 染色标准化",
   };
   $("#panel").innerHTML =
-    '<div class="block"><h3>颜色空间</h3>' +
+    '<div class="block"><h3>图像显示与染色</h3>' +
     (m.channels
       ? p.gains
           .map(
@@ -398,8 +520,11 @@ export function info(app) {
           )
           .join("") +
         "</select>") +
+    (m.channels ? "" : '<p class="muted">除原始 RGB 外均为软件按颜色计算的预览，不修改原片。苏木精估算蓝紫色成分，伊红估算粉红色成分，DAB 估算棕色成分，仅适合对应染色。HE 标准化用于减少色差。</p>') +
     '</div><div class="block"><h3>切片信息</h3>' +
     field("文件", m.name) +
+    '<div class="field"><span class="muted">染色类型</span><strong id="stainHint">识别中…</strong></div>' +
+    '<small id="stainNote"></small>' +
     field("读取器", m.vendor) +
     field("大小", size(m.size)) +
     field("尺寸", m.width + " × " + m.height) +
@@ -431,6 +556,19 @@ export function info(app) {
     "</div>" +
     button("calibrate", "check", "", "应用校准", "line wide") +
     "</div>";
+  const label=$("#stainHint"),note=$("#stainNote"),revision=p.overviewRevision;
+  if (!p.stainRequest || p.stainRevision!==revision) {
+    p.stainRevision=revision;
+    p.stainRequest=api("stain/"+m.id).catch(()=>{
+      p.stainRequest=null;
+      return {label:"无法确定",source:"读取失败"};
+    });
+  }
+  p.stainRequest.then(result=>{
+    if (!label.isConnected) return;
+    label.textContent=result.label+"（"+result.source+"）";
+    if(result.source==="图像推测")note.textContent="根据原始 RGB 概览估计，请核对染色记录。";
+  });
   if ($("#mode")) $("#mode").onchange = (e) => p.load(e.target.value);
   all("[data-ch]").forEach((b, i) => {
     b.oninput = () => (b.nextElementSibling.textContent = b.value);

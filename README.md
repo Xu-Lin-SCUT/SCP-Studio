@@ -1,6 +1,10 @@
 # SCP Studio
 
-Windows 数字病理科研阅片工具。支持本机阅片、SSH 远程阅片、标注与双窗配准。仅供科研使用。
+Windows、macOS 和 Linux 数字病理科研阅片工具。支持本机阅片、SSH 远程阅片、标注与双窗配准。仅供科研使用。
+
+## macOS 与 Linux
+
+[RC16 下载](https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/tag/v0.3.1-rc16) · [启动说明](desktop/UNIX.md) · [服务器推理](docs/服务器推理.md)
 
 ## Windows x64 免安装版
 

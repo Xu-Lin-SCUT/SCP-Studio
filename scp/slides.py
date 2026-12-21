@@ -12,6 +12,7 @@ from threading import RLock, BoundedSemaphore
 
 import psutil
 import numpy as np
+from .stain_hint import metadata as stain_metadata
 import imagecodecs
 import openslide
 from openslide.deepzoom import DeepZoomGenerator
@@ -20,7 +21,7 @@ import tifffile
 
 from .stains import profile, transform
 
-EXT = {'.svs', '.ndpi', '.tiff', '.tif', '.qptiff', '.mrxs', '.mrx', '.dmetrix', '.scn', '.bif', '.svslide',
+EXT = {'.ibl', '.sdpc', '.zyp', '.kfb', '.svs', '.ndpi', '.tiff', '.tif', '.qptiff', '.mrxs', '.mrx', '.dmetrix', '.scn', '.bif', '.svslide',
        '.dcm', '.czi', '.vms', '.vmu', '.avs', '.png', '.jpg', '.jpeg', '.bmp', '.webp'}
 TILE = 512
 MAX_READ = 16_777_216
@@ -233,6 +234,7 @@ class Raster:
                 pixels = image.width * image.height
                 self.check_memory(pixels * (6 if image.mode == 'RGB' and 'transparency' not in image.info and image.format != 'WEBP' else 12))
                 image.load()
+                self.stain_hint=stain_metadata(image.info)
                 self.format = image.format
                 self.w, self.h = image.size
                 self.max_level = (max(image.size)-1).bit_length()
@@ -278,11 +280,19 @@ class Raster:
 
 
 class Slide:
+    kfb = None
     raster = None
     channels = 0
 
     def __init__(self, path):
         self.path = path
+        if path.suffix.lower()=='.kfb':
+            from .kfb import KFB
+            k = self.kfb = KFB(path)
+            self.w,self.h,self.max_level = k.w,k.h,k.max_level
+            self.vendor,self.power,self.mpp = k.vendor,k.power,k.mpp
+            self.pyramid,self.levels = k.pyramid,len(k.pyramid)
+            return
         try:
             self.reader = openslide.OpenSlide(path)
             self.reader.set_cache(native_cache)
@@ -316,6 +326,7 @@ class Slide:
             return
         try:
             with tifffile.TiffFile(self.path) as tif:
+                self.stain_hint=stain_metadata(descriptions=[tif.pages[0].description])
                 mpp,power=tiff_calibration(tif.pages[0])
             self.mpp=[a or b for a,b in zip(self.mpp,mpp)]
             self.power=self.power or power
@@ -335,6 +346,7 @@ class Slide:
         return dict(id=identity(self.path), name=self.path.name, path=str(self.path),
                     width=self.w, height=self.h, levels=len(self.pyramid), pyramid=self.pyramid, channels=self.channels,
                     mpp=self.mpp, power=self.power, vendor=self.vendor, size=self.path.stat().st_size,
+                    missingBlocks=self.kfb.missing if self.kfb else 0,
                     tile=TILE, maxLevel=self.max_level)
 
     @cached_property
@@ -379,6 +391,7 @@ class Slide:
             return None
 
     def _base_tile(self,z,x,y):
+        if self.kfb: return self.kfb.tile(z,x,y)
         if self.raster is not None:
             return self.raster.tile(z,x,y)
         # NDPI stores long JPEG strips. Decode the shared low-resolution view once,
@@ -408,7 +421,7 @@ class Slide:
     def read(self, z, x, y, mode):
         im = self._base_tile(z, x, y)
         if mode != 'rgb':
-            return transform(im, mode, self.basis)
+            return transform(im, mode, self.basis if mode=='norm' else None)
         return im
 
 
@@ -437,6 +450,7 @@ class Fluorescence(Slide):
         self.max_level = math.ceil(math.log2(max(self.w, self.h)))
         self.vendor='Fluorescence'
         self.pyramid=pyramid(sorted(self.pages,reverse=True))
+        self.stain_hint=stain_metadata(descriptions=[self.pages[self.w,self.h][0].description])
         self.mpp,self.power=tiff_calibration(self.pages[self.w,self.h][0])
         for z in range(self.max_level+1):
             self.choose(z)
@@ -513,7 +527,8 @@ class Store:
                 path = self.paths[key]
                 if identity(path) != key:
                     raise ValueError('文件已变化，请重新打开')
-                reader = Slide
+                from .vendor import READERS
+                reader = READERS.get(path.suffix.lower(),Slide)
                 if path.suffix.lower() in ('.tif', '.tiff', '.qptiff'):
                     with tifffile.TiffFile(path) as f:
                         p = f.pages[0]

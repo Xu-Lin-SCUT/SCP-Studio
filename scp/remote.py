@@ -280,6 +280,23 @@ class Connection:
         self.proc = None
         self.total = 0
 
+    def export_new(self, path, payload):
+        """Keep writes separate from the reconnecting read-only session."""
+        if not self.sftp_command:
+            raise ValueError('导出需要 SFTP')
+        with subprocess.Popen(self.sftp_command, env=external_environment(), stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as proc:
+            timer=threading.Timer(180,proc.kill)
+            timer.start()
+            try:
+                SFTP(proc,()).publish(path,payload)
+            except OSError as exc:
+                raise ValueError('连接中断，请检查服务器上的目标文件后再重试') from exc
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+
     def _disconnect(self):
         self.sftp=None
         p, self.proc = self.proc, None
@@ -307,9 +324,8 @@ class Connection:
                 try:
                     if self.proc is None or self.proc.poll() is not None:
                         self._disconnect()
-                        self.proc = subprocess.Popen(self.sftp_command if self.sftp_only else self.command, stdin=subprocess.PIPE,
+                        self.proc = subprocess.Popen(self.sftp_command if self.sftp_only else self.command, env=external_environment(), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            env=external_environment(),
                             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     if self.sftp_only:
                         timer=threading.Timer(self._timeout(op),self.proc.kill)
@@ -457,6 +473,8 @@ class RasterStream:
 
 
 class Remote:
+    vendor_reader = None
+    kfb = None
     native = None
     ndpi = False
 
@@ -480,7 +498,7 @@ class Remote:
         p=self.levels[0]
         self.w,self.h=p.imagewidth,p.imagelength
         self.maxlevel=(max(self.w,self.h)-1).bit_length()
-        self.desc=''
+        self.desc=p.description or ''
         self.ndpi_power=number(p.tags.valueof(65421))
         def resolution(tag):
             a,b=p.tags.valueof(tag,(0,1))
@@ -552,6 +570,9 @@ class Remote:
                 self.overview_image=im.convert('RGB')
                 self.w,self.h=w,h
                 self.desc=im.info.get('calibration','')
+                if 'stain' in im.info:
+                    from .stain_hint import metadata
+                    self.stain_hint=metadata({'stain':im.info['stain']})
                 if 'pixelSize' in im.info:
                     values=json.loads(im.info['pixelSize'])
                     if isinstance(values,list) and len(values)==3:
@@ -569,6 +590,7 @@ class Remote:
             self.cache_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
             info=PngInfo()
             info.add_text('step',str(self.overview_step))
+            if getattr(self,'stain_hint',None):info.add_text('stain',self.stain_hint['label'])
             if hasattr(self,'calibration'):
                 mpp,power=self.calibration
                 info.add_text('pixelSize',json.dumps([*mpp,power]))
@@ -686,6 +708,7 @@ class Remote:
             self._open(conn,path)
         except (ValueError,OSError) as exc:
             if any(m in str(exc) for m in ('SSH','changed','已变化','读取权限','内存不足')): raise
+            if PurePosixPath(path).suffix.lower() in ('.kfb','.ibl','.sdpc','.zyp'): raise
             if PurePosixPath(path).suffix.lower() not in EXT.difference(RASTER_EXT): raise
             self.src.cache.clear()
             self.staged=Staged(self.src,copy_size)
@@ -699,6 +722,17 @@ class Remote:
         suffix=PurePosixPath(path).suffix.lower()
         if suffix not in EXT:
             raise ValueError('不支持的切片格式')
+        from .vendor import READERS
+        if suffix in READERS:
+            k=self.vendor_reader=READERS[suffix](PurePosixPath(path),self.src)
+            self.w,self.h,self.maxlevel=k.w,k.h,k.max_level
+            return
+        if suffix=='.kfb':
+            from .kfb import KFB
+            k = self.kfb = KFB(path,self.src)
+            self.w,self.h,self.maxlevel = k.w,k.h,k.max_level
+            self.desc = ''
+            return
         if suffix=='.ndpi':
             if not getattr(conn,'sftp_only',False):
                 try:
@@ -739,6 +773,8 @@ class Remote:
         self.tf = tifffile.TiffFile(self.src,name=PurePosixPath(path).name)
         first = self.tf.pages[0]
         self.w,self.h = first.imagewidth,first.imagelength
+        from .stain_hint import metadata
+        self.stain_hint=metadata(descriptions=[first.description])
         self.calibration=tiff_calibration(first)
         if first.is_tiled and first.samplesperpixel==1 and PurePosixPath(path).suffix.lower() in ('.tif','.tiff','.qptiff'):
             reader=Fluorescence(PurePosixPath(path),self.src,self.tf)
@@ -808,6 +844,10 @@ class Remote:
         return [min(self.w-1,(x+.5)*p.tilewidth),min(self.h-1,(y+.5)*p.tilelength)]
 
     def info(self):
+        if self.vendor_reader:
+            info=self.vendor_reader.info()
+            info.update(id=self.id,remote=True,sftpOnly=self.src.conn.sftp_only,vendor='SSH · '+info['vendor'])
+            return info
         if self.staged:
             info=self.staged.reader.info()
             info.update(id=self.id,path=self.src.path,remote=True,vendor='SSH · 本机 · '+info['vendor'])
@@ -816,7 +856,9 @@ class Remote:
             m=re.search(name+r'\s*=\s*([0-9.]+)',self.desc)
             return number(m[1]) if m else None
         mpp,power=getattr(self,'calibration',([prop('MPP')]*2,prop('AppMag')))
-        if self.native:
+        if self.kfb:
+            layers,mpp,power = self.kfb.pyramid,self.kfb.mpp,self.kfb.power
+        elif self.native:
             mpp,power=self.native.mpp,self.native.power
             layers=self.source_layers
         elif self.fluorescence:
@@ -842,7 +884,8 @@ class Remote:
             initialPoint=self._initial_point() if self.flat and self.overview_revision<5 else None,
             channels=self.fluorescence.channels if self.fluorescence else 0,
             mpp=mpp,
-            power=power,vendor='SSH · '+vendor,
+            missingBlocks=self.kfb.missing if self.kfb else 0,
+            power=power,vendor='SSH · '+(self.kfb.vendor if self.kfb else vendor),
             maxLevel=self.maxlevel,tile=TILE)
 
     @cached_property
@@ -950,17 +993,21 @@ class Remote:
         return im.resize(size,Image.Resampling.BILINEAR if stride>1 else Image.Resampling.LANCZOS)
 
     def read(self,z,x,y,mode):
+        if self.vendor_reader:return self.vendor_reader.read(z,x,y,mode)
         if self.staged:
             return self.staged.reader.read(z,x,y,mode)
+        if self.kfb:
+            im=self.kfb.tile(z,x,y)
+            return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)
         if self.native:
             im=self.native.dz.get_tile(z,(x,y))
-            return im if mode=='rgb' else transform(im,mode,self.basis)
+            return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)
         if self.fluorescence:
             with self.lock:
                 return self.fluorescence.read(z,x,y,mode)
         if self.raster is not None:
             im = self.raster.tile(z,x,y)
-            return im if mode=='rgb' else transform(im,mode,self.basis)
+            return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)
         if not 0<=z<=self.maxlevel or min(x,y)<0: raise ValueError('无效坐标')
         step=2**(self.maxlevel-z)
         a,b=x*TILE,y*TILE
@@ -968,7 +1015,7 @@ class Remote:
         if min(size)<=0: raise ValueError('视野越界')
         if self.flat:
             im = self._flat_tile(step,a,b,size)
-            return im if mode=='rgb' else transform(im,mode,self.basis)
+            return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)
         padded=getattr(self,'padded_steps',{})
         def scale(p):
             return padded.get(id(p),self.w/p.imagewidth)
@@ -980,7 +1027,7 @@ class Remote:
         if (r-l)*(d-t)>16777216: raise ValueError('缺少合适的金字塔层级')
         if self.ndpi:
             im=self._ndpi_read(p,l,t,r,d,size)
-            return im if mode=='rgb' else transform(im,mode,self.basis)
+            return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)
         tw,th=p.tilewidth,p.tilelength
         im=Image.new('RGB',(r-l,d-t),'white')
         with self.lock:
@@ -992,4 +1039,4 @@ class Remote:
                 if tile is not None:
                     im.paste(Image.fromarray(tile[0]),(k%cols*tw-l,k//cols*th-t))
         im=im.resize(size,Image.Resampling.LANCZOS)
-        return im if mode=='rgb' else transform(im,mode,self.basis)
+        return im if mode=='rgb' else transform(im,mode,self.basis if mode=='norm' else None)

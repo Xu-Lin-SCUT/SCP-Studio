@@ -35,6 +35,6 @@ def transform(image, mode, basis):
     if mode == 'norm':
         out = (od @ basis) @ BASIS
     else:
-        i = {'h': 0, 'dab': 2}[mode]
+        i = {'h': 0, 'e': 1, 'dab': 2}[mode]
         out = np.maximum(0, od @ INV[:, i:i+1])*HED[i]
     return Image.fromarray((255*np.exp(-np.maximum(0, out))).astype('uint8'))

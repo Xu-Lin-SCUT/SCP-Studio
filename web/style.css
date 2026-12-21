@@ -545,6 +545,7 @@ small,
   position: sticky;
   bottom: 0;
 }
+.bottom > * + * { margin-top: 6px; }
 .bottom button,
 .wide {
   flex: 1;
@@ -870,3 +871,24 @@ article p {
 .levelRow strong { color: var(--green); }
 .levelRow small { flex-basis: 100%; }
 #sourceLevels > small { display: block; margin-top: 8px; }
+
+.pane.sampling, .pane.sampling * { cursor: crosshair !important; }
+
+/* Keep the import actions accessible on short laptop screens. */
+@media (max-height: 830px) {
+  .bottom { position: static; padding: 10px 14px; }
+}
+#dsMap { max-height: 160px; overflow: auto; margin: 8px 0; }
+#dsMap .row, #dsSettings .row { margin: 7px 0; }
+#dsStatus { overflow-wrap: anywhere; color: #985600; }
+#dsStatus:empty { display: none; }
+#dsSettings select, #dsMap select { max-width: 100%; }
+
+#labelMatches { max-height: 215px; overflow: auto; overflow-wrap: anywhere; }
+#labelMatches button { margin: 5px 0; justify-content: flex-start; text-align: left; white-space: normal; height: auto; min-height: 34px; }
+#importStatus { white-space: pre-line; overflow-wrap: anywhere; }
+
+#transferPreview { display: block; max-width: 100%; margin: 0 auto; border-radius: 4px; }
+#transferCat { min-width: 0; max-width: 58%; }
+#transferDir, #transferApply { margin: 8px 0; }
+#transferStatus { font-weight: 600; }

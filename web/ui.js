@@ -53,7 +53,7 @@ export async function api(url, data, binary = false) {
       ? {}
       : {
           method: "POST",
-          headers: { "X-SCP": "1" },
+          headers: { "X-SCP": "1", ...(url==="trusted-result" ? {"X-SCP-Trusted":"1"} : {}) },
           body: data instanceof ArrayBuffer ? data : JSON.stringify(data),
         },
   );
@@ -96,7 +96,19 @@ export function popup(e, items) {
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest("#popup")) $("#popup").hidden = true;
 });
-export function download(name, value) {
+export async function download(name, value, saveAs = false) {
+  if (saveAs || window.chrome?.webview && new URLSearchParams(location.search).get("desktop")==="1") {
+    const bytes = value instanceof Blob ? await value.arrayBuffer() :
+      new TextEncoder().encode(JSON.stringify(value,null,2)).buffer;
+    try {
+      const result = await api("export?" + encodeURIComponent(name), bytes);
+      toast(result.saved ? "已保存到 " + result.path : "已取消导出，草稿保留");
+      return result.saved;
+    } catch (e) {
+      toast("导出失败，草稿保留 · " + e.message);
+      return false;
+    }
+  }
   const url = URL.createObjectURL(
     value instanceof Blob
       ? value
@@ -109,6 +121,7 @@ export function download(name, value) {
   a.href = url;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return true;
 }
 export function pick(accept, fn) {
   const f = document.createElement("input");

@@ -1,4 +1,4 @@
-"""Read-only SFTP v3 over the user's OpenSSH transport."""
+"""SFTP v3 over the user's OpenSSH transport."""
 import io
 import stat
 import struct
@@ -85,7 +85,7 @@ class SFTP:
             code=p.uint()
             if eof and code==1: return None
             if code==0 and expected==101: return p
-            raise ValueError({2:'文件或目录不存在',3:'没有读取权限'}.get(code,'SFTP 读取失败')+' ('+str(code)+')')
+            raise ValueError({2:'文件或目录不存在',3:'没有访问权限'}.get(code,'SFTP 读取失败')+' ('+str(code)+')')
         if reply!=expected: raise OSError('SFTP response mismatch')
         return p
 
@@ -150,6 +150,44 @@ class SFTP:
                 if len(chunk)!=n: raise OSError('SFTP wrong length')
                 result.extend(chunk)
         return bytes(result)
+
+    def publish(self, path, payload):
+        """Use only on a dedicated transport. No retry of ambiguous writes."""
+        import secrets
+        tmp = path.rsplit('/',1)[0]+'/.scp-'+secrets.token_hex(16)+'.part'
+        # WRITE | CREAT | EXCL, owner read/write only.
+        result = self.rpc(3,string(tmp)+u32(2|8|32)+u32(4)+u32(0o600),102)
+        h = string(result.string())
+        try:
+            for base in range(0,len(payload),524288):
+                pending = set()
+                for offset in range(base,min(len(payload),base+524288),32768):
+                    packet=h+struct.pack('>Q',offset)+string(payload[offset:offset+32768])
+                    pending.add(self.request(6,packet))
+                failed = False
+                while pending:
+                    kind,seq,p = self.response()
+                    if seq not in pending or kind!=101:
+                        raise OSError('SFTP 写入响应无效')
+                    pending.remove(seq)
+                    if p.uint()!=0:
+                        failed = True
+                if failed:
+                    raise ValueError('写入失败，请检查目录权限和可用空间')
+            if self.key(self.rpc(8,h,105))[0]!=len(payload):
+                raise ValueError('远程文件大小校验失败')
+            self.rpc(4,h,101)
+            h = None
+            # Standard v3 RENAME rejects existing targets. Do not use posix-rename.
+            try:
+                self.rpc(18,string(tmp)+string(path),101)
+            except ValueError as exc:
+                raise ValueError('无法保存，请换一个未使用的文件名，并检查目录权限') from exc
+        except ValueError:
+            if h is not None:
+                self.rpc(4,h,101)
+            self.rpc(13,string(tmp),101)
+            raise
 
     def call(self,op,path,params):
         if op=='home':

@@ -39,7 +39,10 @@ def check(url):
         return call('tiles/'+key+'/12/1/1?mode=rgb',tile=True)
     pixels=read(local)
     assert len(pixels)==512*512*3
-    print('PASS local SVS',flush=True)
+    assert call('api/models',{})==['versatile_he']
+    result=call('api/predict',dict(id=local,model='versatile_he',rect=[854,1228,512,512]))
+    assert len(result['nucleus_info']['type'])>0
+    print('PASS local SVS and HE model',flush=True)
     for files_only in [True,False]:
         data={'host':'fixture','path':'/','sftpOnly':files_only}
         rows=call('api/ssh/list',data)

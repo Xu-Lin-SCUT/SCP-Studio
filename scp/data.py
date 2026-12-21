@@ -74,7 +74,7 @@ def matrix_file(data):
 
 
 class LegacyResults(pickle.Unpickler):
-    """Only use with locally selected, trusted lab files. No network pickle endpoint."""
+    """Only use with explicitly selected, trusted local or SSH files."""
 
     def find_class(self, module, name):
         key = (module.replace('numpy.core.', 'numpy._core.'), name)
@@ -104,3 +104,58 @@ def nuclei_file(data):
     for item in props.values():
         item['number'] = int((np.abs(result['type']) == item['type']).sum())
     return pickle.dumps(dict(properties=dict(nucleus_info=props), nucleus_info=result), protocol=4)
+
+
+def annotation_pkl(data):
+    """Convert manual outlines into one SCP results layer in level-zero pixels."""
+    key = data['kind']
+    if key not in ('contour_info','nucleus_info'):
+        raise ValueError('请选择区域或细胞核')
+    nuclei = key=='nucleus_info'
+    props = {name:dict(type=i,color=color[:3],number=0)
+             for i,(name,color) in enumerate(data['color_and_type'].items(),1)}
+    contours,types,centers = [],[],[]
+    for mark in data['annotation'].values():
+        if mark.get('holes'):raise ValueError('PKL 不能保留孔洞，请用 GeoJSON')
+        tool = mark['tool']
+        if tool=='测量工具' or (nuclei and tool!='多边形'):
+            continue
+        points = np.asarray(mark['location'],dtype=float)
+        if points.ndim!=2 or points.shape[1]!=2 or not np.isfinite(points).all():
+            raise ValueError('轮廓坐标无效')
+        if tool in ('矩形','固定矩形'):
+            (x,y),(u,v)=points
+            points=np.array([[x,y],[u,y],[u,v],[x,v]])
+        elif tool!='多边形' or len(points)<3:
+            raise ValueError('请选择闭合区域')
+        if nuclei:
+            # Area centroid, using local coordinates for numerical stability.
+            local=points-points[0]
+            nxt=np.roll(local,-1,axis=0)
+            cross=local[:,0]*nxt[:,1]-local[:,1]*nxt[:,0]
+            if abs(cross.sum())<1e-8:
+                raise ValueError('细胞核轮廓面积为零，请检查多边形')
+            centers.append(points[0]+cross@(local+nxt)/(3*cross.sum()))
+        prop=props[mark['type']]
+        prop['number']+=1
+        types.append(prop['type'])
+        contours.append(points)
+    if not types:
+        raise ValueError('没有可以导出的标注')
+    outlines=np.empty(len(contours),dtype=object)
+    outlines[:]=contours
+    result=dict(type=np.asarray(types),contour=outlines)
+    if nuclei:
+        result['center']=np.asarray(centers)
+    return pickle.dumps({'properties':{key:props},key:result},protocol=4)
+
+
+def locations(scope, host=None, directory=None, sftp=False):
+    """Local-only picker history, independent of slide drafts and slide history."""
+    with closing(sqlite3.connect(DB, timeout=8)) as con, con:
+        con.execute('CREATE TABLE IF NOT EXISTS locations (scope TEXT, host TEXT, directory TEXT, sftp INTEGER, PRIMARY KEY(scope,host))')
+        if directory is not None:
+            con.execute('INSERT OR REPLACE INTO locations VALUES (?,?,?,?)',
+                        (scope, host or '', str(directory), int(sftp)))
+        return [dict(host=h,path=d,sftpOnly=bool(s)) for h,d,s in con.execute(
+            'SELECT host,directory,sftp FROM locations WHERE scope=? ORDER BY rowid DESC',(scope,))]

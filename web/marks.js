@@ -56,6 +56,9 @@ export function validate(raw, meta) {
       )
     )
       throw Error("标注几何信息不完整");
+    if (a.holes && (!Array.isArray(a.holes) || a.holes.some(ring=>!Array.isArray(ring) ||
+        ring.length<3 || ring.some(q=>!Array.isArray(q) || q.length!==2 || !q.every(Number.isFinite)))))
+      throw Error("多边形孔洞坐标错误");
     a.color = cats[a.type];
   }
   return { cats, items };
@@ -220,8 +223,13 @@ export function drawShape(
     pts.forEach(([u, v]) => ctx.lineTo(u, v));
     if (a.tool === tools[3] && !preview) ctx.closePath();
   }
+  for (const ring of a.holes || []) {
+    ctx.moveTo(...toScreen(ring[0]));
+    for (const q of ring.slice(1)) ctx.lineTo(...toScreen(q));
+    ctx.closePath();
+  }
   ctx.stroke();
-  if (a.tool !== tools[4]) ctx.fill();
+  if (a.tool !== tools[4]) ctx.fill("evenodd");
   if (a.tool === tools[4]) {
     const d =
       !preview && a.distance != null
@@ -422,7 +430,7 @@ export class Drawing {
     });
   }
 }
-function contains([x, y], a, limit) {
+export function contains([x, y], a, limit) {
   const q = a.location,
     [[u, v], [s, t]] = q;
   if (a.tool === tools[4]) {
@@ -444,5 +452,5 @@ function contains([x, y], a, limit) {
       [c, d] = q[j];
     if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) hit = !hit;
   }
-  return hit;
+  return hit && !(a.holes || []).some(location=>contains([x,y],{tool:tools[3],location},limit));
 }
