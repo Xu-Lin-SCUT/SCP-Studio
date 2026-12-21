@@ -15,6 +15,18 @@ from pathlib import Path, PurePosixPath
 import shlex
 
 
+def external_environment():
+    # Frozen Linux apps prepend private shared libraries to LD_LIBRARY_PATH.
+    if os.name=='nt':
+        return None
+    env=os.environ.copy()
+    if getattr(__import__('sys'),'frozen',False):
+        env.pop('LD_LIBRARY_PATH',None)
+        if env.get('LD_LIBRARY_PATH_ORIG'):
+            env['LD_LIBRARY_PATH']=env['LD_LIBRARY_PATH_ORIG']
+    return env
+
+
 def aliases(config=None):
     """Expose only literal Host names from the current user's SSH config."""
     config = config or Path.home()/'.ssh'/'config'
@@ -256,7 +268,7 @@ class Connection:
         import zlib
         code = base64.b64encode(zlib.compress(WORKER.encode())).decode()
         self.command = command or [
-            'ssh.exe', '-T', '-oBatchMode=yes', '-oConnectTimeout=10',
+            'ssh.exe' if os.name=='nt' else '/usr/bin/ssh', '-T', '-oBatchMode=yes', '-oConnectTimeout=10',
             '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes',
             '-oForwardAgent=no', '-oServerAliveInterval=15', '-oServerAliveCountMax=2',
             *ssh_options, host, f"""python3 -B -u -c "import base64,zlib;exec(zlib.decompress(base64.b64decode('{code}')))" """]
@@ -297,6 +309,7 @@ class Connection:
                         self._disconnect()
                         self.proc = subprocess.Popen(self.sftp_command if self.sftp_only else self.command, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=external_environment(),
                             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     if self.sftp_only:
                         timer=threading.Timer(self._timeout(op),self.proc.kill)

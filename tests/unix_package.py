@@ -1,0 +1,105 @@
+"""Exercise the frozen executable over HTTP, including a real loopback SSH server."""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import urllib.request
+import shutil
+from pathlib import Path
+import asyncssh
+import io
+from PIL import Image
+
+
+class Server(asyncssh.SSHServer):
+    def begin_auth(self, username):
+        return False
+
+
+def check(url):
+    def call(path, payload=None, tile=False):
+        req=urllib.request.Request(url+path,headers={'X-SCP':'1'},
+                                   data=json.dumps(payload).encode() if payload is not None else None)
+        with urllib.request.urlopen(req,timeout=35) as response:
+            buf=response.read()
+        if tile:
+            im=Image.open(io.BytesIO(buf))
+            im.load()
+            return im.tobytes()
+        return json.loads(buf)
+
+    assert b'SCP Studio' in urllib.request.urlopen(url).read()
+    local=call('api/library')['files'][0]['id']
+    meta=call('api/slide/'+local)
+    assert meta['width']==2220 and meta['power']==20,meta
+    def read(key):
+        return call('tiles/'+key+'/12/1/1?mode=rgb',tile=True)
+    pixels=read(local)
+    assert len(pixels)==512*512*3
+    print('PASS local SVS',flush=True)
+    for files_only in [True,False]:
+        data={'host':'fixture','path':'/','sftpOnly':files_only}
+        rows=call('api/ssh/list',data)
+        assert ['sample.svs',False] in rows['rows'] and rows['sftpOnly']
+        for name in ['sample.svs','test.png']:
+            data['path']='/'+name
+            remote=call('api/ssh/open',data)
+            if name.endswith('.svs'):
+                assert read(remote['id'])==pixels
+            else:
+                assert len(call('tiles/'+remote['id']+'/8/0/0?mode=rgb',tile=True))==256*256*3
+        print('PASS packaged SSH',files_only,flush=True)
+
+
+async def main():
+    with tempfile.TemporaryDirectory() as folder:
+        home=Path(folder)
+        ssh=home/'.ssh'
+        ssh.mkdir(mode=0o700)
+        files=home/'cases'
+        files.mkdir()
+        Image.new('RGB',(256,256),'purple').save(files/'test.png')
+        shutil.copy('slides/CMU-1-Small-Region.svs',files/'sample.svs')
+        key=asyncssh.generate_private_key('ssh-ed25519')
+        def reject(process):
+            process.exit(127)
+        async with asyncssh.listen('127.0.0.1',0,server_factory=Server,
+                server_host_keys=[key],process_factory=reject,
+                sftp_factory=lambda chan:asyncssh.SFTPServer(chan,chroot=os.fsencode(files))) as listener:
+            port=listener.get_port()
+            known=ssh/'known_hosts'
+            known.write_bytes(f'[127.0.0.1]:{port} '.encode()+key.export_public_key())
+            # OpenSSH uses the account home, independent of HOME. Use a unique
+            # CI-only config entry on the fresh runner.
+            real=Path.home()/'.ssh'
+            real.mkdir(mode=0o700,exist_ok=True)
+            cfg=real/'config'
+            original=cfg.read_bytes() if cfg.exists() else None
+            cfg.write_text(f'Host fixture\n HostName 127.0.0.1\n Port {port}\n UserKnownHostsFile "{known}"\n PreferredAuthentications none\n')
+            cfg.chmod(0o600)
+            try:
+                proc=await asyncio.create_subprocess_exec(sys.argv[1],'--integration-test',
+                    stdout=asyncio.subprocess.PIPE,env=dict(os.environ,HOME=str(home),SCP_TEST_URL_FILE=str(home/'url')))
+                try:
+                    for _ in range(300):
+                        if (home/'url').exists() or proc.returncode is not None:
+                            break
+                        await asyncio.sleep(.2)
+                    url=(home/'url').read_text().strip()
+                    assert url.startswith('http://127.0.0.1:'),url
+                    await asyncio.to_thread(check,url)
+                finally:
+                    if proc.returncode is None:
+                        proc.terminate()
+                    await proc.wait()
+            finally:
+                if original is None:
+                    cfg.unlink()
+                else:
+                    cfg.write_bytes(original)
+
+
+if __name__=='__main__':
+    assert os.getenv('GITHUB_ACTIONS')=='true'
+    asyncio.run(main())
