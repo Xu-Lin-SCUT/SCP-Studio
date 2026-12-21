@@ -55,6 +55,7 @@ jobs:
             mkdir bundle
             cp desktop/UNIX.md bundle/README.md
             ditto "dist/SCP Studio.app" "bundle/SCP Studio.app"
+            codesign --verify --deep --strict "bundle/SCP Studio.app"
             ditto -c -k --sequesterRsrc bundle "output/$NAME.zip"
           fi
           shasum -a 256 output/*

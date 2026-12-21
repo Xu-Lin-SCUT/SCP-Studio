@@ -22,6 +22,10 @@ def main():
     data = (home/'Library/Application Support' if mac else home/'.local/share')/'SCP Studio'
     cache = (home/'Library/Caches' if mac else home/'.cache')/'SCP Studio'
     data.mkdir(parents=True, exist_ok=True)
+    # macOS bundles link data directories from Frameworks into Resources.
+    server.WEB = server.WEB.resolve(strict=True)
+    server.folder = server.folder.resolve(strict=True)
+    server.ROOT = server.folder.parent
     scp.data.DB = data/'workspace.sqlite3'
     Remote.cache_dir = cache/'overviews'
     window = tk.Tk()

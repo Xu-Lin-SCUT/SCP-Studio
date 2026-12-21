@@ -30,6 +30,8 @@ def check(url):
         return json.loads(buf)
 
     assert b'SCP Studio' in urllib.request.urlopen(url).read()
+    for asset in ('app.js','osd.min.js','style.css','viewer.js','icons.svg'):
+        assert len(urllib.request.urlopen(url+asset).read())>100
     local=call('api/library')['files'][0]['id']
     meta=call('api/slide/'+local)
     assert meta['width']==2220 and meta['power']==20,meta
