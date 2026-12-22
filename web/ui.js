@@ -97,10 +97,18 @@ document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest("#popup")) $("#popup").hidden = true;
 });
 export async function download(name, value, saveAs = false) {
-  if (saveAs || window.chrome?.webview && new URLSearchParams(location.search).get("desktop")==="1") {
+  if (saveAs || document.body.dataset.nativeSave || window.chrome?.webview && new URLSearchParams(location.search).get("desktop")==="1") {
     const bytes = value instanceof Blob ? await value.arrayBuffer() :
       new TextEncoder().encode(JSON.stringify(value,null,2)).buffer;
     try {
+      const cut=name.lastIndexOf(".");
+      if(cut>0){
+        let base=name.slice(0,cut).replace(/[<>:"/\\|?*\x00-\x1f]/g,"_");
+        const encoder=new TextEncoder();
+        base=Array.from(base).slice(0,220).join("");
+        while(encoder.encode(base).length>220)base=Array.from(base).slice(0,-1).join("");
+        name=base+name.slice(cut);
+      }
       const result = await api("export?" + encodeURIComponent(name), bytes);
       toast(result.saved ? "已保存到 " + result.path : "已取消导出，草稿保留");
       return result.saved;

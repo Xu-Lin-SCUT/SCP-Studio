@@ -224,7 +224,7 @@ export function exportOptions(app) {
     <div id="datasetSettings" hidden></div>
     <div id="simpleExport"><div class="row"><button id="exportHere" class="line">保存到本机</button>
     <button id="exportThere" class="primary">导出到服务器</button></div>
-    ${window.chrome?.webview ? "" : '<button id="saveAs" class="line wide">标注 JSON 另存为…</button>'}</div>`);
+    ${window.chrome?.webview || document.body.dataset.nativeSave ? "" : '<button id="saveAs" class="line wide">标注 JSON 另存为…</button>'}</div>`);
   const choice = $("#exportKind");
   on("saveAs",()=>{close();return exportMarks(app,true);});
   choice.onchange = () => {

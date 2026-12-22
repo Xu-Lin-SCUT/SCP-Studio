@@ -244,7 +244,10 @@ export async function remoteBrowser(app, kind = null, consume = null, output = n
         close();return;
       }
       let result = await api("ssh/" + (file ? (kind ? "import" : "open") : "list"),params);
-      if (!note.isConnected || !$("dialog").open) return;
+      if (!note.isConnected || !$("dialog").open) {
+        if(kind==="heat" && result.payload?.token)await api("heat",{action:"close",token:result.payload.token});
+        return;
+      }
       if (file && result.question) {
         if (!confirm(result.question)) {
           note.textContent = "已取消本机临时读取";

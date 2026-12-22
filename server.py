@@ -315,7 +315,7 @@ def library():
                 history.append(dict(name=p.name, id=store.add(p), size=p.stat().st_size))
         except OSError:
             continue
-    return dict(startup=startup, files=files, folder=str(folder), preferences=preferences(), history=history)
+    return dict(nativeSave=bool(getattr(sys,"frozen",False)),startup=startup, files=files, folder=str(folder), preferences=preferences(), history=history)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -441,7 +441,7 @@ class Handler(BaseHTTPRequestHandler):
                 with remote_lock:
                     if endpoint not in connections:
                         for old in list(connections):
-                            if login.password_host(old[0]) and old[0] not in login.sessions:
+                            if (login.password_host(old[0]) and old[0] not in login.sessions) or connections[old].failed:
                                 connections.pop(old)
                         if len(connections)>=4:
                             raise ValueError('连接数已达上限，请重启客户端')

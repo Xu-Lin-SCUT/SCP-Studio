@@ -671,6 +671,7 @@ async function start() {
       ) ||
       (!testing && lib.files[0]);
   if (testing && !file) throw Error("没有找到指定的测试切片，已取消测试");
+  if(lib.nativeSave)document.body.dataset.nativeSave="1";
   const pref = lib.preferences || {};
   app.tasks = pref.tasks || {};
   app.fixed = pref.fixed || [512, 512];

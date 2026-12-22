@@ -48,6 +48,7 @@ def main():
             return
         try:
             window.lift()
+            window.attributes("-topmost",True)
             scope='localExport' if name else 'localHeat' if kind=='heat' else 'localResults' if kind in ('results','resultFolder') else 'localSlides'
             initial=server.picker_dir(scope)
             opts={'initialdir':initial} if initial and os.path.isdir(initial) else {}
@@ -58,14 +59,15 @@ def main():
                 choice = filedialog.askdirectory(parent=window, title='选择目录',**opts)
             else:
                 exts=server.heat.EXT if kind=='heat' else server.BROWSE_EXT
-                types = [('PKL', ('*.pkl','*.pickle'))] if kind=='results' else [
-                    ('Heatmaps' if kind=='heat' else 'Slides and heatmaps',tuple('*'+ext for ext in sorted(exts))), ('All', '*')]
+                types = [('PKL', ('*.pkl','*.pickle','*.PKL','*.PICKLE')),('All','*')] if kind=='results' else [
+                    ('Heatmaps' if kind=='heat' else 'Slides and heatmaps',tuple('*'+case for ext in sorted(exts) for case in (ext,ext.upper()))), ('All', '*')]
                 choice = filedialog.askopenfilename(parent=window, title='选择文件', filetypes=types,**opts)
             if kind in ('heat','file') and choice and Path(choice).suffix.lower() in ('.pkl','.pickle','.pt','.pth'):
                 if not messagebox.askyesno('确认文件来源','仅打开可信来源的数值数据。继续读取？',parent=window):choice=''
             result.set_result(choice or '')
         except Exception as e:
             result.set_exception(e)
+        window.attributes("-topmost",False)
         window.after(100, pump)
 
     def launch():
@@ -102,6 +104,7 @@ def main():
     finally:
         http.shutdown()
         http.server_close()
+        for host in list(server.login.sessions):server.login.logout(host)
         for conn in list(server.connections.values()):
             conn.close()
 

@@ -128,7 +128,7 @@ class Heat:
                                    np.unique(np.linspace(0,cols-1,min(n,cols),dtype=int)))
             skipped=0
         vals=sample[np.isfinite(sample)]
-        stats=np.percentile(vals,[0,2,98,100]).tolist() if vals.size else [0,0,1,1]
+        stats=np.percentile(vals.astype(np.float64,copy=False),[0,2,98,100]).tolist() if vals.size else [0,0,1,1]
         self.version+=1
         self.config=dict(version=self.version,bounds=self.bounds,stats=stats,skipped=skipped,
                          sampled=self.xy is None and sample.size<a.shape[0]*a.shape[1])

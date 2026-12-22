@@ -30,7 +30,7 @@ export function heatPanel(p){
   <p class="muted" id="heatNote">${esc(t.note)}</p><small>${t.sampled?"统计范围由抽样估计。":""}阈值按原始分数过滤，平滑仅影响显示。悬停查看原值。</small>`:""}</div>`;
 }
 const gradients={
- Jet:"#000080,blue,cyan,#80ff80,yellow,red,#800000",Turbo:"#30123b,#466be3,#28bceb,#32f298,#a4fc3c,#edd039,#fb8022,#d12f05,#7a0403",
+ Jet:"#000080,#0000ff,#0080ff,#00ffff,#80ff80,#ffff00,#ff8000,#ff0000,#800000",Turbo:"#30123b,#466be3,#28bceb,#32f298,#a4fc3c,#edd039,#fb8022,#d12f05,#7a0403",
  Viridis:"#440154,#3b528b,#21918c,#5ec962,#fde725",Plasma:"#0d0887,#7e03a8,#cc4778,#f89540,#f0f921",
  Inferno:"#000004,#57106e,#bc3754,#f98e09,#fcffa4",Hot:"black,red,yellow,white",Coolwarm:"#3b4cc0,#8db0fe,#ddd,#f4987a,#b40426"
 };

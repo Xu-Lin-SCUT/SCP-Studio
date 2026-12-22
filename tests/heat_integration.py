@@ -18,6 +18,8 @@ class Auth(asyncssh.SSHServer):
 def fixtures(d):
     a=np.arange(256,dtype='u1').reshape(16,16)
     np.save(d/'a.npy',a)
+    np.save(d/'bool.npy',a>100)
+    Image.fromarray(a>100).save(d/'bool.png')
     np.savez_compressed(d/'a.npz',heatmap=a)
     Image.fromarray(a).save(d/'a.png')
     for ext in ['.tif','.tiff']:tifffile.imwrite(d/('a'+ext),a,tile=(16,16),compression='deflate')
@@ -53,16 +55,16 @@ def verify(d,port):
     assert {'a.h5','a.hdf5'} <= {n for n,_ in con.call('list','/')}
     assert not any(b'loopback-test-only' in p.read_bytes() for p in [data.DB])
     for conn in (None,con):
-        for ext in (*heat.EXT,'large.h5'):
+        for ext in (*heat.EXT,'large.h5','bool.npy','bool.png'):
             large=ext=='large.h5'
-            name=ext if large else 'a'+ext
+            name=ext if not ext.startswith('.') else 'a'+ext
             info=heat.load('/'+name if conn else d/name,conn)
             s=dict(token=info['token'])
             W,H=(100000,80000) if large else (16,16)
             cfg=heat.request(dict(s,action='configure',key=info['choices'][0]['key'],channel=0,W=W,H=H,x=0,y=0,width=W,height=H,patch=16))
             s.update(version=cfg['version'])
             point=heat.request(dict(s,action='point',point=[W-1,H-1] if large else [8,8]))
-            assert point['scores']==([.875] if large else [136]),(name,point)
+            assert point['scores']==([.875] if large else [True] if name.startswith('bool') else [136]),(name,point)
             if not large and ext=='.hdf5':
                 check=heat.request(dict(s,action='render',rect=[0,0,16,16],size=[16,16],range=[0,255],palette='Jet',smooth=0,hideZero=True))
                 alpha=np.asarray(Image.open(io.BytesIO(check)))[:,:,3]

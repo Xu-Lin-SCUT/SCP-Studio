@@ -279,6 +279,7 @@ class Connection:
         self.sftp_only=sftp_only
         self.sftp=None
         self.connected=False
+        self.failed=False
         self.lock = threading.Lock()
         self.proc = None
         self.total = 0
@@ -326,6 +327,7 @@ class Connection:
     def call(self, op, path, **params):
         request = json.dumps(dict(op=op,path=path,**params)).encode()+b'\n'
         with self.lock:
+            self.failed=False
             # All operations are read-only. Replay once with the original file key.
             retries = 1
             while True:
@@ -348,7 +350,7 @@ class Connection:
                         result=self._exchange(request, op)
                     self.connected=True
                     return result
-                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                except (OSError,EOFError,json.JSONDecodeError,UnicodeDecodeError):
                     self._disconnect()
                     if self.sftp_command and not self.connected and not self.sftp_only:
                         self.sftp_only=True
@@ -356,6 +358,11 @@ class Connection:
                         retries -= 1
                     else:
                         break
+                except ValueError:
+                    self.failed=not self.connected
+                    if self.failed:self._disconnect()
+                    raise
+            self.failed=not self.connected
             raise ValueError('SSH 连接失败或超时，请检查网络、主机指纹、免密登录和 SFTP 文件访问权限')
 
     def _exchange(self, request, op):

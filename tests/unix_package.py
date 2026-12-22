@@ -13,11 +13,14 @@ from PIL import Image
 
 
 class Server(asyncssh.SSHServer):
-    def begin_auth(self, username):
-        return False
+    def begin_auth(self, username):return True
+    def public_key_auth_supported(self):return True
+    def validate_public_key(self,username,key):return key==self.client
+    def password_auth_supported(self):return True
+    def validate_password(self,username,password):return username=='test' and password=="temporary-fixture"
 
 
-def check(url):
+def check(url,port):
     def call(path, payload=None, tile=False):
         req=urllib.request.Request(url+path,headers={'X-SCP':'1'},
                                    data=json.dumps(payload).encode() if payload is not None else None)
@@ -35,8 +38,18 @@ def check(url):
     info=call('api/ssh/import',dict(host='fixture',path='/scores.h5',kind='heat',sftpOnly=True))['payload']
     cfg=call('api/heat',dict(token=info['token'],action='configure',key='heatmap',channel=0,W=2,H=2,x=0,y=0,width=2,height=2))
     assert call('api/heat',dict(token=info['token'],action='point',point=[1,1],version=cfg['version']))['scores']==[0.75]
+    assert len(call('api/heat',dict(token=info['token'],action='render',version=cfg['version'],rect=[0,0,2,2],size=[16,16],smooth=1,palette='Jet',range=[0,1]),tile=True))==16*16*4
     call('api/heat',dict(token=info['token'],action='close'))
+    q=dict(address='127.0.0.1',port=port,user='test',minutes=1440,password='temporary-fixture')
+    for attempt in range(2):
+        auth=call('api/ssh/login',q)
+        if 'fingerprint' in auth:auth=call('api/ssh/login',dict(q,fingerprint=auth['fingerprint']))
+        found=call('api/ssh/list',dict(host=auth['host'],path='/',kind='heat',sftpOnly=True))
+        assert ['scores.h5',False] in found['rows']
+        call('api/ssh/logout',auth)
+    print('PASS packaged password login, logout and reconnect')
     print('PASS packaged SSH H5')
+    assert call('api/library')['nativeSave']
     local=call('api/library')['files'][0]['id']
     meta=call('api/slide/'+local)
     assert meta['width']==2220 and meta['power']==20,meta
@@ -74,6 +87,11 @@ async def main():
         with h5py.File(files/'scores.h5','w') as f:f['heatmap']=[[0,.25],[.5,.75]]
         shutil.copy('slides/CMU-1-Small-Region.svs',files/'sample.svs')
         key=asyncssh.generate_private_key('ssh-ed25519')
+        client=asyncssh.generate_private_key('ssh-ed25519')
+        Server.client=client.convert_to_public()
+        identity=ssh/'fixture-key'
+        identity.write_bytes(client.export_private_key())
+        identity.chmod(0o600)
         def reject(process):
             process.exit(127)
         async with asyncssh.listen('127.0.0.1',0,server_factory=Server,
@@ -88,7 +106,7 @@ async def main():
             real.mkdir(mode=0o700,exist_ok=True)
             cfg=real/'config'
             original=cfg.read_bytes() if cfg.exists() else None
-            cfg.write_text(f'Host fixture\n HostName 127.0.0.1\n Port {port}\n UserKnownHostsFile "{known}"\n PreferredAuthentications none\n')
+            cfg.write_text(f'Host fixture\n HostName 127.0.0.1\n Port {port}\n UserKnownHostsFile "{known}"\n IdentitiesOnly yes\n IdentityFile "{identity}"\n PreferredAuthentications publickey\n')
             cfg.chmod(0o600)
             try:
                 proc=await asyncio.create_subprocess_exec(sys.argv[1],'--integration-test',
@@ -100,7 +118,7 @@ async def main():
                         await asyncio.sleep(.2)
                     url=(home/'url').read_text().strip()
                     assert url.startswith('http://127.0.0.1:'),url
-                    await asyncio.to_thread(check,url)
+                    await asyncio.to_thread(check,url,port)
                 finally:
                     if proc.returncode is None:
                         proc.terminate()

@@ -102,8 +102,14 @@ class Channel:
             self.ch=active(host).open_session(timeout=12)
             self.ch.settimeout(timeout)
             self.ch.set_combine_stderr(False)
-            if command is None:self.ch.invoke_subsystem('sftp')
-            else:self.ch.exec_command(command)
+            watchdog=threading.Timer(12,self.ch.close)
+            watchdog.daemon=True
+            watchdog.start()
+            try:
+                if command is None:self.ch.invoke_subsystem('sftp')
+                else:self.ch.exec_command(command)
+            finally:
+                watchdog.cancel()
         except (paramiko.SSHException,EOFError) as e:
             if hasattr(self,'ch'):self.ch.close()
             raise OSError('SSH 通道不可用') from e
@@ -129,11 +135,18 @@ def run(host,cmd,payload,timeout):
         timer.start()
         try:
             err=proc.ch.makefile_stderr('rb')
-            worker=threading.Thread(target=err.read,daemon=True)
+            tail=bytearray()
+            def drain():
+                while part:=err.read(8192):
+                    tail.extend(part)
+                    del tail[:-4096]
+            worker=threading.Thread(target=drain,daemon=True)
             worker.start()
             proc.stdin.write(payload)
             proc.stdin.close()
             out=proc.stdout.read()
-            return subprocess.CompletedProcess(cmd,proc.ch.recv_exit_status(),out,b'')
+            code=proc.ch.recv_exit_status()
+            worker.join(1)
+            return subprocess.CompletedProcess(cmd,code,out,bytes(tail))
         finally:
             timer.cancel()

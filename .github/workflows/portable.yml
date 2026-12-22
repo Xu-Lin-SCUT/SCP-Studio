@@ -11,7 +11,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, target: Linux-x64 }
-          - { os: macos-15, target: macOS-arm64 }
+          - { os: macos-latest, target: macOS-arm64 }
           - { os: macos-15-intel, target: macOS-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -27,16 +27,18 @@ jobs:
           python-version: '3.12'
       - name: Dependencies
         run: |
-          python -m pip install --only-binary=:all: -r requirements.txt pyinstaller==6.22.3 asyncssh==2.25.0
+          python -m pip install --retries 8 --timeout 45 --only-binary=:all: -r requirements.txt pyinstaller==6.22.3 asyncssh==2.25.0
           python -c "import tkinter, openslide, imagecodecs; print(openslide.__library_version__)"
       - name: Verified public sample
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/windows.zip" https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc11/SCP-Studio-Windows-x64-0.3.1-rc11.zip
+          curl -fsSL --retry 8 --retry-all-errors -o "$RUNNER_TEMP/windows.zip" https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc11/SCP-Studio-Windows-x64-0.3.1-rc11.zip
           mkdir -p slides
           unzip -p "$RUNNER_TEMP/windows.zip" 'SCP Studio/SCP-Web/slides/CMU-1-Small-Region.svs' > slides/CMU-1-Small-Region.svs
           echo "ed92d5a9f2e86df67640d6f92ce3e231419ce127131697fbbce42ad5e002c8a7  slides/CMU-1-Small-Region.svs" | shasum -a 256 -c -
       - name: Build
-        run: python desktop/build_unix.py
+        run: |
+          python -c "import platform; assert platform.machine() == ('arm64' if '$NAME'.startswith('SCP-Studio-macOS-arm64') else 'x86_64')"
+          python desktop/build_unix.py
       - name: Test local slides and SSH
         run: |
           python -m unittest discover -s tests -p 'test_reuse.py'
