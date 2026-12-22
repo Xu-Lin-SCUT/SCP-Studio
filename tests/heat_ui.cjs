@@ -9,6 +9,18 @@ const {chromium}=require("playwright-core"),assert=require("node:assert/strict")
  try{
   await p.goto("http://127.0.0.1:"+process.argv[2]+"/");
   await p.locator("#scale").filter({hasText:"×"}).waitFor();
+  await p.evaluate(()=>document.body.dataset.nativeSave="1");
+  let exports=0;
+  await p.route("**/api/export?*",async route=>{
+    exports++;
+    await route.fulfill({json:{saved:false}});
+  });
+  await p.keyboard.press("Meta+s");
+  await p.waitForFunction(()=>document.querySelector("#toast").textContent.includes("已取消导出"));
+  await p.keyboard.press("Control+s");
+  await p.waitForFunction(()=>document.querySelector("#toast").textContent.includes("已取消导出"));
+  await p.waitForTimeout(200);
+  assert.equal(exports,2);
   await p.click('[data-tab="layers"]');
   await p.click("#heatLocal");
   const loaded=()=>p.locator("#heatNote").filter({hasText:"已加载"}).waitFor();

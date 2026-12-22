@@ -6,6 +6,6 @@
 
 SSH 可选 IP 或域名、端口、账号和密码，先核对服务器指纹，会话最长 24 小时，密码不落盘。密钥登录使用系统 /usr/bin/ssh 和个人 ~/.ssh/config。仅使用 SFTP 时无需在服务器执行 Python。仅在有权限且允许复制数据的位置使用。切片无需上传到本项目。
 
-本机导出会弹出系统保存对话框，取消不会标记为导出成功。草稿保存在 Mac 的 ~/Library/Application Support/SCP Studio 或 Linux 的 ~/.local/share/SCP Studio。概览缓存在 ~/Library/Caches/SCP Studio 或 ~/.cache/SCP Studio。
+Mac 可用 ⌘S 保存、⌘Z 撤销、⇧⌘Z 重做。Linux 使用 Ctrl+S、Ctrl+Z 和 Ctrl+Y。本机导出会弹出系统保存对话框，取消不会标记为导出成功。草稿保存在 Mac 的 ~/Library/Application Support/SCP Studio 或 Linux 的 ~/.local/share/SCP Studio。概览缓存在 ~/Library/Caches/SCP Studio 或 ~/.cache/SCP Studio。
 
 仅供科研试用。

@@ -113,8 +113,17 @@ class Channel:
         except (paramiko.SSHException,EOFError) as e:
             if hasattr(self,'ch'):self.ch.close()
             raise OSError('SSH 通道不可用') from e
-        self.stdin=self.ch.makefile_stdin('wb',0)
-        self.stdout=self.ch.makefile('rb')
+        # Paramiko closes its buffer again on collection. Make teardown
+        # idempotent when a timeout, logout and normal close coincide.
+        from paramiko.channel import ChannelStdinFile, ChannelFile
+        class Once:
+            def close(self):
+                if not self.closed:
+                    super().close()
+        class Writer(Once,ChannelStdinFile):pass
+        class Reader(Once,ChannelFile):pass
+        self.stdin=Writer(self.ch,'wb',0)
+        self.stdout=Reader(self.ch,'rb')
     def kill(self):
         self.ch.close()
         self.stdout.close()
