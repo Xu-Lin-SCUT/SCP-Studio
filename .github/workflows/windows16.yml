@@ -59,7 +59,7 @@ jobs:
           key=server.store.add(server.ROOT/'slides/CMU-1-Small-Region.svs')
           result=predict(server.store.get(key),dict(model='versatile_he',rect=[854,1228,512,512]))
           assert result['nucleus_info']['type']
-          print(result['status'])
+          print('HE predictions',len(result['nucleus_info']['type']))
           """
           subprocess.run([str(root/'runtime/python.exe'),'-E','-s','-c',script],cwd=root,check=True)
           digest=hashlib.sha256(package.read_bytes()).hexdigest()
@@ -87,4 +87,4 @@ jobs:
         run: |
           echo "$SHA  $PACKAGE" | sha256sum -c -
           gh release upload v0.3.1-rc16 "$PACKAGE" --repo "$GITHUB_REPOSITORY"
-          gh release view v0.3.1-rc16 --repo "$GITHUB_REPOSITORY" --json assets | jq -e --arg name "$PACKAGE" --arg sha "sha256:$SHA" '.assets[] | select(.name==$name and .digest==$sha)'
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.3.1-rc16" | jq -e --arg name "$PACKAGE" --arg sha "sha256:$SHA" '.assets[] | select(.name==$name and .digest==$sha)'
