@@ -1,0 +1,90 @@
+name: Windows RC16
+on:
+  push:
+    branches: [release/windows-rc16]
+permissions:
+  contents: read
+env:
+  PACKAGE: SCP-Studio-Windows-x64-0.3.1-rc16.zip
+  PYTHONUTF8: '1'
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and reuse unchanged Windows launcher and baseline runtime
+        shell: python
+        run: |
+          import hashlib, urllib.request, zipfile, pathlib
+          source='SCP-Studio-Windows-x64-0.3.1-rc11.zip'
+          urllib.request.urlretrieve('https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc11/'+source,source)
+          assert hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest()=='5f9dd0dbc5b3af9733f306d85e92a18e75599192af9ed2844c9b6fd8fabaf83b'
+          with zipfile.ZipFile(source) as z:
+              for n in z.namelist():
+                  p=n.removeprefix('SCP Studio/SCP-Web/')
+                  if n=='SCP Studio/SCP Studio.exe':
+                      p='desktop/SCP Studio.exe'
+                  elif not (p.startswith('runtime/') or p.startswith('desktop/') and p.endswith(('.dll','.exe')) or p=='slides/CMU-1-Small-Region.svs'):
+                      continue
+                  path=pathlib.Path(p)
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  path.write_bytes(z.read(n))
+      - name: Add RC16 binary dependencies
+        run: |
+          python -m pip install --only-binary=:all: --no-deps --no-compile --target runtime/Lib/site-packages scipy==1.16.3 shapely==2.1.2 defusedxml==0.7.1 apsw==3.51.1.0 av==16.0.1 onnxruntime==1.23.2
+      - name: Package
+        run: python desktop/package.py
+      - name: Exercise extracted package on public SVS
+        id: check
+        shell: python
+        run: |
+          import os,zipfile,subprocess,hashlib,pathlib
+          package=pathlib.Path(os.environ['PACKAGE'])
+          with zipfile.ZipFile(package) as z:
+              z.extractall('verify')
+          root=pathlib.Path('verify/SCP Studio/SCP-Web').resolve()
+          script="""
+          import server, apsw, av, scipy, shapely
+          from scp.compute import bundle
+          from scp.inference import predict
+          assert len(bundle())>4000000
+          key=server.store.add(server.ROOT/'slides/CMU-1-Small-Region.svs')
+          result=predict(server.store.get(key),dict(model='versatile_he',rect=[854,1228,512,512]))
+          assert result['nucleus_info']['type']
+          print(result['status'])
+          """
+          subprocess.run([str(root/'runtime/python.exe'),'-E','-s','-c',script],cwd=root,check=True)
+          digest=hashlib.sha256(package.read_bytes()).hexdigest()
+          print(digest)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('sha='+digest,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-rc16
+          path: ${{ env.PACKAGE }}
+          compression-level: 0
+          retention-days: 2
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-rc16
+      - name: Add verified Windows build without replacing any assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          echo "$SHA  $PACKAGE" | sha256sum -c -
+          gh release upload v0.3.1-rc16 "$PACKAGE" --repo "$GITHUB_REPOSITORY"
+          gh release view v0.3.1-rc16 --repo "$GITHUB_REPOSITORY" --json assets | jq -e --arg name "$PACKAGE" --arg sha "sha256:$SHA" '.assets[] | select(.name==$name and .digest==$sha)'
