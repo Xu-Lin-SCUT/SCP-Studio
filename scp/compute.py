@@ -5,7 +5,6 @@ import json
 import re
 import shlex
 import subprocess
-from .remote import external_environment
 import uuid
 import zipfile
 from pathlib import Path
@@ -51,8 +50,8 @@ def bundle():
 def ssh(host,argv,payload=b'',timeout=120):
     conn=Connection(host)
     command=conn.command[:-1]+[' '.join(shlex.quote(str(a)) for a in argv)]
-    proc=subprocess.run(command,input=payload,capture_output=True,timeout=timeout,
-                        env=external_environment(),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    from .login import run as run_ssh
+    proc = run_ssh(host,command,payload,timeout)
     if proc.returncode:
         raise ValueError(proc.stderr.decode('utf8','replace')[-600:] or 'SSH 命令失败')
     return json.loads(proc.stdout)

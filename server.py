@@ -19,12 +19,12 @@ import numpy as np
 import psutil
 from scp.data import ROOT, draft, register, matrix_file, LegacyResults, jsonable, nuclei_file, annotation_pkl, preferences, recent, locations
 from scp.slides import Store, EXT
-from scp import exchange, matching
+from scp import exchange, matching, login, heat
 
 WEB = ROOT/'web'
 store = Store()
 from scp.staging import NeedsCopy
-from scp.remote import Connection, Remote, aliases
+from scp.remote import Connection, Remote, aliases, BROWSE_EXT
 remote_lock = threading.Lock()
 connections = {}
 remote = OrderedDict()
@@ -90,6 +90,7 @@ def picker_dir(scope):
 
 
 def ssh_scope(kind):
+    if kind=="heat":return "sshHeat"
     if not kind:return 'sshSlides'
     if kind in ('labels','results','marks','array','arrayInfo'):return 'sshLabels'
     if kind in ('export','tasks','matrix'):return 'ssh'+kind.capitalize()
@@ -106,11 +107,11 @@ def ssh_options(kind,slide_id=None):
     with remote_lock:
         entry=remote_paths.get(slide_id)
         active=entry[0].host if entry and entry[0] else None
-    return dict(hosts=aliases(),extensions=sorted(EXT),locations=saved,slides=slides,active=active)
+    return dict(profiles=login.profiles(),hosts=aliases(),extensions=sorted(BROWSE_EXT),locations=saved,slides=slides,active=active)
 
 
 def browse(kind):
-    scope='localResults' if kind in ('results','resultFolder') else 'localSlides'
+    scope='localHeat' if kind=='heat' else 'localResults' if kind in ('results','resultFolder') else 'localSlides'
     with dialog_lock:
         value = subprocess.check_output([sys.executable, str(ROOT/'picker.py'), kind, picker_dir(scope)], timeout=600,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -167,7 +168,7 @@ def save_export(name, payload):
     return dict(saved=True,path=str(dest))
 
 
-IMPORT_EXT={ 'arrayInfo':('.npy',), 'array':('.npy',), 'labels':('.pkl','.pickle','.npy','.mat','.json','.xml','.csv','.png','.geojson'), 'marks':('.json',), 'results':('.json','.pkl','.pickle'), 'matrix':('.npy',), 'tasks':('.json',) }
+IMPORT_EXT={ 'heat':heat.EXT, 'arrayInfo':('.npy',), 'array':('.npy',), 'labels':('.pkl','.pickle','.npy','.mat','.json','.xml','.csv','.png','.geojson'), 'marks':('.json',), 'results':('.json','.pkl','.pickle'), 'matrix':('.npy',), 'tasks':('.json',) }
 
 
 def import_ssh(conn,target,kind,trusted=False,options=None):
@@ -176,6 +177,7 @@ def import_ssh(conn,target,kind,trusted=False,options=None):
         raise ValueError('文件类型与导入用途不匹配')
     if suffix in ('.pkl','.pickle') and not trusted:
         raise ValueError('请先确认 PKL 来源可信')
+    if kind=='heat':return heat.load(target,conn)
     key=conn.call('stat',target)
     size=key[0]
     if kind=='arrayInfo':
@@ -395,6 +397,19 @@ class Handler(BaseHTTPRequestHandler):
                 m = np.load(io.BytesIO(raw), allow_pickle=False)
                 return self.send_data(register(dict(matrix=m)))
             data = json.loads(raw)
+            if path == '/api/heat':
+                if data['action']=='open':
+                    selected=browse('heat')
+                    if not selected:return self.send_data(None)
+                    result=heat.load(selected)
+                    locations('localHeat',directory=Path(selected).parent)
+                else:result=heat.request(data)
+                return self.send_data(result,'image/png' if isinstance(result,bytes) else 'application/json')
+            if path == '/api/ssh/login':
+                return self.send_data(login.login(data))
+            if path == '/api/ssh/logout':
+                login.logout(data['host'])
+                return self.send_data(dict(ok=True))
             if path == '/api/release-detail':
                 key = data['id']
                 with remote_lock:
@@ -425,6 +440,9 @@ class Handler(BaseHTTPRequestHandler):
                 endpoint = host,files_only
                 with remote_lock:
                     if endpoint not in connections:
+                        for old in list(connections):
+                            if login.password_host(old[0]) and old[0] not in login.sessions:
+                                connections.pop(old)
                         if len(connections)>=4:
                             raise ValueError('连接数已达上限，请重启客户端')
                         connections[endpoint]=Connection(host,sftp_only=files_only)
@@ -490,6 +508,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = browse(kind)
                 if not result:
                     return self.send_data(None)
+                if kind=='file' and Path(result).suffix.lower() in BROWSE_EXT-EXT:
+                    info=heat.load(result)
+                    locations('localHeat',directory=Path(result).parent)
+                    return self.send_data(dict(heat=info))
                 if kind == 'folder':
                     folder = Path(result)
                     listing=library()

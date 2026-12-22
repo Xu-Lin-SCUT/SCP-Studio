@@ -3,7 +3,6 @@ import io
 import json
 import re
 import subprocess
-from .remote import external_environment
 import uuid
 from PIL import Image
 
@@ -41,8 +40,8 @@ def execute(conn,root,args,payload=b''):
     # Use one shell-quoted command. Only the fixed runner and validated arguments are allowed.
     cmd = conn.command[:-1] + ['cd -- '+shlex.quote(root)+' && '+shlex.join(args)]
     try:
-        proc = subprocess.run(cmd,input=payload,capture_output=True,timeout=90,
-                              env=external_environment(),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        from .login import run as run_ssh
+        proc = run_ssh(conn.host,cmd,payload,90)
     except subprocess.TimeoutExpired:
         raise ValueError('SSH 超时，请检查作业目录和队列，避免重复提交')
     if proc.returncode:

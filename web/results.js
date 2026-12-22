@@ -1,3 +1,4 @@
+import { heatPanel, bindHeat } from "./heat.js";
 import { inferenceDialog, heatDialog } from "./inference.js";
 import { computeDialog } from "./compute.js";
 import { importDocument } from "./sidebar.js";
@@ -344,6 +345,7 @@ export class Results {
       '<div class="block">'+button("inference","","使用本机 CPU 运行预训练模型","模型推理 · 细胞核分割","primary wide")+
       (p.meta.remote?button("computeJob","","计算节点直接读取原片","服务器推理 · 整片 / 区域","line wide")+
         button("heatJob","","旧版图块上传模式","Slurm · 局部核热图","line wide"):"")+'</div>'+
+      heatPanel(p) +
       '<div class="block"><h3>分析结果</h3><div class="row" style="margin-top:12px">' +
       button("json", "upload", "", "导入 JSON", "line grow") +
       button("pkl", "database", "", "导入 PKL", "line grow") +
@@ -369,9 +371,9 @@ export class Results {
             "</small></label>",
         )
         .join("") +
-      (this.layers.length ? "" : '<p class="muted">暂未导入结果</p>') +
+      (this.layers.length ? "" : p.heat ? '<p class="muted">数值热图已导入，请在上方调整。</p>' : '<p class="muted">暂未导入结果</p>') +
       (this.layers.some((l) => l.map)
-        ? '<label>热图权重<input id="alpha" type="range" min="0" max="1" step=".01" value="' +
+        ? button("heatLegacy","","","将当前热图转为可调数值图","line wide")+'<label>热图权重<input id="alpha" type="range" min="0" max="1" step=".01" value="' +
           this.alpha +
           '"></label>'
         : "") +
@@ -401,6 +403,7 @@ export class Results {
         )
         .join("") +
       "</div>";
+    bindHeat(p);
     const apply = data => importDocument(p.app, p, data);
     on("inference",()=>inferenceDialog(p,apply));
     on("heatJob",()=>heatDialog(p,apply));
@@ -422,6 +425,7 @@ export class Results {
       (b, i) =>
         (b.onchange = () => {
           if (this.layers[i].map && b.checked) {
+            if(p.heat){p.heat.show=false;p.heat.leave();$("#heatOn").checked=false;}
             all("[data-layer]").forEach((box, j) => {
               if (this.layers[j].map && j !== i)
                 box.checked = this.layers[j].show = false;

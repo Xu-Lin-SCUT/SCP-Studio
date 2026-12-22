@@ -182,6 +182,7 @@ export class Pane {
       if (!this.ready) return;
       const [x, y] = this.at(e);
       $("#coords").textContent = "X " + Math.round(x) + "　 Y " + Math.round(y);
+      this.heat?.hover(x,y);
       const other = app.other(this);
       if (app.link && other) {
         other.cross = apply(app.map(this), [x, y]);
@@ -189,6 +190,7 @@ export class Pane {
       }
     });
     root.addEventListener("pointerleave", () => {
+      this.heat?.leave();
       const other = app.other(this);
       if (other) {
         other.cross = null;
@@ -346,6 +348,7 @@ export class Pane {
     });
   }
   destroy() {
+    this.heat?.dispose();
     clearTimeout(this.pickTimer);
     this.ready = false;
     cancelAnimationFrame(this.raf);
@@ -483,7 +486,7 @@ export class Pane {
     }
     scale.firstElementChild.style.width = (length * f) / unit + "px";
     const paint = !!(
-      this.grid.show ||
+      this.heat || this.grid.show ||
       this.results.layers.length ||
       this.rec.items.length ||
       this.draw.tmp ||
@@ -495,6 +498,7 @@ export class Pane {
     const ctx = c.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    this.heat?.draw(ctx,f,ox,oy,w,h);
     this.results.draw(ctx, f, ox, oy, w, h);
     const g = this.grid;
     if (g.show && f * g.stride >= 5) {

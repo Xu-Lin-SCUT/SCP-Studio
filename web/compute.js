@@ -6,7 +6,7 @@ export async function computeDialog(initial,p,apply,back){
   const field=(name,label,value="",type="text")=>`<label style="min-width:0;flex:1">${label}<input class="wide" id="cp${name}" type="${type}" value="${value}"></label>`;
   const number=(key,label,value)=>field(key,label,value,"number");
   modal(p?"服务器推理":"计算服务器",`
-    <label>SSH 别名或主机名<input class="wide" id="cpHost" list="cpHosts" ${p?"readonly":""}></label>
+    <label>SSH 服务器<input class="wide" id="cpHost" list="cpHosts" ${p?"readonly":""}></label>
     <datalist id="cpHosts"></datalist>
     <details id="cpConfig" ${p?"":"open"}><summary>部署目录与 Python 环境</summary>
       ${field("root","个人工作目录")}${field("output","作业目录（留空使用工作目录下的 jobs）")}
@@ -45,12 +45,13 @@ export async function computeDialog(initial,p,apply,back){
   const el=k=>$("#cp"+k), host=el("Host"),info=el("Info"),status=el("Status"),history=el("History"),box=el("SubmitBox"),jobs=el("Jobs");
   const config=["root","python","runtime","output"];
   const active=()=>info.isConnected&&$("dialog").open&&(!p||p.app.active===p);
-  const call=(action,args={})=>api("compute",{action,host:host.value.trim(),id,...args});
+  const ids=new Map(), labels=new Map();
+  const selectedHost=()=>ids.get(host.value.trim())||host.value.trim();
+  const call=(action,args={})=>api("compute",{action,host:selectedHost(),id,...args});
   const values=()=>Object.fromEntries(config.map(k=>[k,el(k).value.trim()]));
   const setConfig=cfg=>config.forEach(k=>el(k).value=cfg[k]||"");
   const choices=(node,items)=>node.replaceChildren(...items.map(v=>new Option(v,v)));
-  host.value=initial||"";
-  if(!p)host.disabled=true;
+  host.disabled=true;
   jobs.style.display="none";
   el("python").setAttribute("list","cpEnvs");
   el("partition").setAttribute("list","cpQueues");
@@ -193,13 +194,20 @@ export async function computeDialog(initial,p,apply,back){
     const cfg=await call("settings");
     if(n===revision&&active())setConfig(cfg);
   }
+  const [opts,profiles]=await Promise.all([api("ssh/options",{}),p?[]:api("compute",{action:"profiles",host:"localhost"})]);
+  if(!active())return;
+  for(const a of opts.profiles||[]){
+    const addr=a.address.includes(":")?"["+a.address+"]":a.address;
+    const label=a.user+"@"+addr+":"+a.port+" · 密码登录"+(a.seconds?"":"（需重登）");
+    ids.set(label,a.host);
+    labels.set(a.host,label);
+  }
+  host.value=labels.get(initial)||initial||"";
+  host.disabled=false;
   if(!p){
-    const [opts,profiles]=await Promise.all([api("ssh/options",{}),api("compute",{action:"profiles",host:"localhost"})]);
-    if(!active())return;
-    choices(el("Hosts"),[...new Set([...opts.hosts,...profiles])]);
-    host.disabled=false;
+    choices(el("Hosts"),[...new Set([...opts.hosts,...profiles.filter(h=>!/^pwd-[a-f0-9]{24}$/.test(h)),...ids.keys()])]);
     host.oninput=restore;
-    el("Use").onclick=()=>back(host.value.trim());
+    el("Use").onclick=()=>back(selectedHost());
     el("Forget").onclick=async()=>{await call("forget");await restore();info.textContent="已移除本机配置，服务器文件保留";};
   }
   await restore();

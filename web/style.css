@@ -892,3 +892,11 @@ article p {
 #transferCat { min-width: 0; max-width: 58%; }
 #transferDir, #transferApply { margin: 8px 0; }
 #transferStatus { font-weight: 600; }
+
+.heatPanel label {display:flex;align-items:center;gap:8px;margin-top:9px}
+.heatPanel input:not([type=checkbox]),.heatPanel select {min-width:0;flex:1;width:80px}
+.heatPanel .row,.heatPanel #heatBar,.heatPanel details,.heatPanel #heatApply {margin-top:8px}
+.heatPanel small,.heatPanel .muted,#sessionNote {display:block;font-size:12px;line-height:1.6;overflow-wrap:anywhere;margin-top:6px}
+.heatTip {position:absolute;pointer-events:none;z-index:9;bottom:82px;left:50%;transform:translateX(-50%);max-width:80%;overflow-wrap:anywhere;border-radius:7px;background:#112b39e8;color:white;padding:6px 12px;font-size:13px}
+#loginBox {padding:8px 12px;border:1px solid #ccd9dd;border-radius:9px;margin:8px 0}
+#loginBox label {margin:5px 0}

@@ -11,3 +11,5 @@ defusedxml==0.7.1
 apsw==3.51.1.0
 av==16.0.1
 onnxruntime==1.23.2
+h5py==3.15.1
+paramiko==4.0.0

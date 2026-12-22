@@ -156,6 +156,7 @@ export function importDocument(app, pane, raw, review = false) {
   if (!confirmCoordinates(raw,r.meta)) return;
   if (pane.results.dirty && raw.nucleus_info && !confirm("替换尚未导出的细胞核修改？")) return;
   pane.results.load(raw);
+  if(raw.heatmap_info && pane.heat){pane.heat.show=false;pane.heat.leave();}
   app.tab = "layers";
   app.refresh();
 }

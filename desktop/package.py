@@ -4,7 +4,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import os
 
 root = Path(__file__).resolve().parents[1]
-target = root/'SCP-Studio-Windows-x64-0.3.1-rc16.zip'
+target = root/'SCP-Studio-Windows-x64-0.3.1-rc17.zip'
 patterns = ['runtime/**/*','models/versatile_he.onnx','models/*.txt','web/*.js','web/*.html','web/*.css','web/*.svg','web/*.ico',
             'web/*LICENSE.txt','scp/*.py','desktop/LICENSE.txt','desktop/NOTICE.txt',
             'desktop/SCP-Studio.exe','desktop/Microsoft.Web.WebView2.Core.dll',

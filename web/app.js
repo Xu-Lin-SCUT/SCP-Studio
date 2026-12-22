@@ -236,7 +236,10 @@ const app = {
   async choose(pair = false) {
     const file = await api("open", { kind: "file" });
     if (file) {
-      await this.open(file.id, pair);
+      if(file.heat){
+        const {attachHeat}=await import("./heat.js");
+        await attachHeat(this.active,file.heat,true);
+      }else await this.open(file.id, pair);
       close();
     }
   },
@@ -584,7 +587,7 @@ function bind() {
   on("help", () =>
     modal(
       "阅片操作",
-      "<p>左键拖动切片，滚轮以鼠标位置为中心缩放。点击下方倍率切换，右下角缩略图可跳转。右键打开常用菜单。</p><p>先选标注类别。固定框以左上角定位，右键工具设置尺寸。矩形拖动创建，面积需大于 128² px。多边形逐点点击或按住左键描边，点回起点、双击末点、按 Enter 或点击完成闭合。Esc 取消当前轮廓。</p><p>测量需长于 10 μm。使用修改工具拖动控制点。双窗配准时左右依次双击对应位置，各选至少四点。</p><p>Esc 取消绘制　Delete 删除选中项<br>Ctrl+S 快速保存标注 JSON　Ctrl+Z / Y 撤销 / 重做<br>Q 全屏　1–4 切换类别</p><small>科研阅片工具。草稿保存在本机，细胞核修改请另行导出。</small>",
+      "<details open><summary>支持格式与导入导出</summary><h3>可打开的文件与导出格式</h3><p><b>切片与普通图像</b>　打开切片或 SSH 远程可选 SVS、NDPI、TIF、TIFF、QPTIFF、MRXS、MRX、DMETRIX、SCN、BIF、SVSLIDE、DCM、CZI、VMS、VMU、AVS、KFB、IBL、SDPC、ZYP，以及 JPG、JPEG、PNG、BMP、WEBP。后缀仅用于筛选，解码还取决于厂商版本、压缩方式和维度。CZI 仅可尝试兼容编码。MRXS 请选 .mrxs 入口并保留同名目录，不能单独打开 Data*.dat。部分多文件格式需要先经确认临时复制。</p><p><b>标注导入与导出</b>　SCP JSON、区域和细胞核 PKL、QuPath GeoJSON、COCO 多边形 JSON、HoVer-Net JSON、CoNSeP / HoVer-Net MAT、MoNuSeg XML、NuCLS 轮廓 CSV / 实例 PNG、PanNuke NPY。导入也可选择 .pickle。不同格式保留的类别、孔洞与测量信息有差异，继续编辑建议保留 SCP JSON。</p><p><b>数据集</b>　导出 ZIP，含图块、标注和 manifest.json 清单。PanNuke 的 images.npy 为图像，masks.npy 为实例掩膜，types.npy 为组织类别。再次导入先解压，分别选图像和对应标注，不能直接打开 ZIP。</p><p><b>分析结果</b>　图层中的 JSON / PKL / PICKLE 读取 SCP 结构的热图、区域、细胞核和差异。已修改细胞核可导出 PKL。仅打开可信来源的文件。</p><p><b>数值热图</b>　图层 → 数值热图 → 本地导入或 SSH 导入。读取 NPY、NPZ、H5、HDF5、CSV、JSON、PKL、PICKLE、PT、PTH、单通道 PNG / TIF / TIFF。彩色成图可作为普通图片查看，不能反推原始分数。热图导入不修改原片，当前视野可导出 PNG。</p><p><b>配准和任务</b>　双窗配准读写可逆 3 × 3 仿射 NPY 矩阵，任务进度读写 slide_info.json。草稿和最近目录在本机 workspace.sqlite3，不要把个人工作区转发给别人。</p></details><p>左键拖动切片，滚轮以鼠标位置为中心缩放。点击下方倍率切换，右下角缩略图可跳转。右键打开常用菜单。</p><p>先选标注类别。固定框以左上角定位，右键工具设置尺寸。矩形拖动创建，面积需大于 128² px。多边形逐点点击或按住左键描边，点回起点、双击末点、按 Enter 或点击完成闭合。Esc 取消当前轮廓。</p><p>测量需长于 10 μm。使用修改工具拖动控制点。双窗配准时左右依次双击对应位置，各选至少四点。</p><p>Esc 取消绘制　Delete 删除选中项<br>Ctrl+S 快速保存标注 JSON　Ctrl+Z / Y 撤销 / 重做<br>Q 全屏　1–4 切换类别</p><small>科研阅片工具。草稿保存在本机，细胞核修改请另行导出。</small>",
     ),
   );
   document.addEventListener("keydown", (e) => {

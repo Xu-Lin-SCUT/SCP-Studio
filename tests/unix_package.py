@@ -32,6 +32,11 @@ def check(url):
     assert b'SCP Studio' in urllib.request.urlopen(url).read()
     for asset in ('app.js','osd.min.js','style.css','viewer.js','icons.svg'):
         assert len(urllib.request.urlopen(url+asset).read())>100
+    info=call('api/ssh/import',dict(host='fixture',path='/scores.h5',kind='heat',sftpOnly=True))['payload']
+    cfg=call('api/heat',dict(token=info['token'],action='configure',key='heatmap',channel=0,W=2,H=2,x=0,y=0,width=2,height=2))
+    assert call('api/heat',dict(token=info['token'],action='point',point=[1,1],version=cfg['version']))['scores']==[0.75]
+    call('api/heat',dict(token=info['token'],action='close'))
+    print('PASS packaged SSH H5')
     local=call('api/library')['files'][0]['id']
     meta=call('api/slide/'+local)
     assert meta['width']==2220 and meta['power']==20,meta
@@ -65,6 +70,8 @@ async def main():
         files=home/'cases'
         files.mkdir()
         Image.new('RGB',(256,256),'purple').save(files/'test.png')
+        import h5py
+        with h5py.File(files/'scores.h5','w') as f:f['heatmap']=[[0,.25],[.5,.75]]
         shutil.copy('slides/CMU-1-Small-Region.svs',files/'sample.svs')
         key=asyncssh.generate_private_key('ssh-ed25519')
         def reject(process):

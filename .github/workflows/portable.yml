@@ -1,7 +1,7 @@
-name: Portable Unix
+name: SCP Studio RC17
 on:
   push:
-    branches: [portable/unix-rc16]
+    branches: [release/all-rc17]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      NAME: SCP-Studio-${{ matrix.target }}-0.3.1-rc16
+      NAME: SCP-Studio-${{ matrix.target }}-0.3.1-rc17
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +41,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_reuse.py'
           python -m unittest discover -s tests -p 'test_compute.py'
+          python tests/heat_integration.py
           python tests/sftp_integration.py
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a python tests/unix_package.py "dist/SCP Studio/SCP Studio"
@@ -51,12 +52,12 @@ jobs:
         run: |
           mkdir -p output
           if [[ "$RUNNER_OS" == Linux ]]; then
-            cp docs/服务器推理.md "dist/SCP Studio/"
+            cp docs/快速开始.html docs/服务器推理.md "dist/SCP Studio/"
             cp desktop/UNIX.md "dist/SCP Studio/README.md"
             tar -C dist -czf "output/$NAME.tar.gz" "SCP Studio"
           else
             mkdir bundle
-            cp docs/服务器推理.md bundle/
+            cp docs/快速开始.html docs/服务器推理.md bundle/
             cp desktop/UNIX.md bundle/README.md
             ditto "dist/SCP Studio.app" "bundle/SCP Studio.app"
             codesign --verify --deep --strict "bundle/SCP Studio.app"
@@ -69,3 +70,107 @@ jobs:
           path: output/*
           compression-level: 0
           retention-days: 7
+  windows:
+    runs-on: windows-2022
+    env:
+      PACKAGE: SCP-Studio-Windows-x64-0.3.1-rc17.zip
+      PYTHONUTF8: "1"
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and reuse unchanged Windows launcher and baseline runtime
+        shell: python
+        run: |
+          import hashlib, urllib.request, zipfile, pathlib
+          source='SCP-Studio-Windows-x64-0.3.1-rc11.zip'
+          urllib.request.urlretrieve('https://github.com/Xu-Lin-SCUT/SCP-Studio/releases/download/v0.3.1-rc11/'+source,source)
+          assert hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest()=='5f9dd0dbc5b3af9733f306d85e92a18e75599192af9ed2844c9b6fd8fabaf83b'
+          with zipfile.ZipFile(source) as z:
+              for n in z.namelist():
+                  p=n.removeprefix('SCP Studio/SCP-Web/')
+                  if n=='SCP Studio/SCP Studio.exe':
+                      p='desktop/SCP Studio.exe'
+                  elif not (p.startswith('runtime/') or p.startswith('desktop/') and p.endswith(('.dll','.exe')) or p=='slides/CMU-1-Small-Region.svs'):
+                      continue
+                  path=pathlib.Path(p)
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  path.write_bytes(z.read(n))
+      - name: Add RC16 binary dependencies
+        run: |
+          python -m pip install --only-binary=:all: --no-deps --no-compile --target runtime/Lib/site-packages scipy==1.16.3 shapely==2.1.2 defusedxml==0.7.1 apsw==3.51.1.0 av==16.0.1 onnxruntime==1.23.2 h5py==3.15.1 paramiko==4.0.0 cryptography==46.0.7 bcrypt==5.0.0 pynacl==1.6.2 cffi==2.0.0 pycparser==2.23
+      - name: Strip build machine paths from wheel metadata
+        shell: python
+        run: |
+          from pathlib import Path
+          for module in ('scipy','numpy'):
+              path=Path('runtime/Lib/site-packages')/module/'__config__.py'
+              data=path.read_bytes()
+              for home in (rb'C:\Users\runneradmin',b'C:/Users/runneradmin'):
+                  data=data.replace(home,b'<build-home>')
+              compile(data,str(path),'exec')
+              path.write_bytes(data)
+      - name: Package
+        run: python desktop/package.py
+      - name: Exercise extracted package on public SVS
+        id: check
+        shell: python
+        run: |
+          import os,zipfile,subprocess,hashlib,pathlib
+          package=pathlib.Path(os.environ['PACKAGE'])
+          with zipfile.ZipFile(package) as z:
+              z.extractall('verify')
+          root=pathlib.Path('verify/SCP Studio/SCP-Web').resolve()
+          script="""
+          import server, paramiko, h5py, apsw, av, scipy, shapely
+          import tempfile, pathlib
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)/'scores.h5'
+              with h5py.File(p,'w') as f:f['heatmap']=[[0,.25],[.5,.75]]
+              info=server.heat.load(p)
+              assert info['choices'][0]['shape']==[2,2]
+              server.heat.request(dict(action='close',token=info['token']))
+          from scp.compute import bundle
+          from scp.inference import predict
+          assert len(bundle())>4000000
+          key=server.store.add(server.ROOT/'slides/CMU-1-Small-Region.svs')
+          result=predict(server.store.get(key),dict(model='versatile_he',rect=[854,1228,512,512]))
+          assert result['nucleus_info']['type']
+          print('HE predictions',len(result['nucleus_info']['type']))
+          """
+          subprocess.run([str(root/'runtime/python.exe'),'-E','-s','-c',script],cwd=root,check=True)
+          digest=hashlib.sha256(package.read_bytes()).hexdigest()
+          print(digest)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('sha='+digest,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-x64
+          path: ${{ env.PACKAGE }}
+          compression-level: 0
+          retention-days: 2
+  stage:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Stage all verified packages as one draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.windows.outputs.sha }}
+        run: |
+          cd packages
+          test "$(ls -1 SCP-Studio-* | wc -l)" = 4
+          echo "$SHA  SCP-Studio-Windows-x64-0.3.1-rc17.zip" | sha256sum -c -
+          sha256sum SCP-Studio-*
+          gh release create v0.3.1-rc17 SCP-Studio-* --draft --prerelease --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --title "SCP Studio RC17" --notes "Windows / macOS / Linux"

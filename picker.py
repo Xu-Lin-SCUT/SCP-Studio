@@ -3,7 +3,7 @@ import sys
 import os
 import tkinter as tk
 from tkinter import filedialog
-from scp.slides import EXT
+from scp.remote import BROWSE_EXT
 
 root = tk.Tk()
 root.withdraw()
@@ -18,11 +18,17 @@ if kind == 'save':
     suffix=Path(name).suffix
     path=filedialog.asksaveasfilename(parent=root,**opts,title='导出到本机',initialfile=name,
                                       defaultextension=suffix,filetypes=[(suffix,'*'+suffix)])
+elif kind == 'heat':
+    from scp.heatfiles import EXT as HEAT_EXT
+    path=filedialog.askopenfilename(parent=root,**opts,title='打开数值热图',filetypes=[('热图',' '.join('*'+e for e in HEAT_EXT))])
 elif kind in ('folder','resultFolder'):
     path = filedialog.askdirectory(parent=root, **opts, title='选择切片目录' if kind=='folder' else '选择结果目录')
 else:
-    filetypes = [('可信的实验室结果', '*.pkl *.pickle')] if kind == 'results' else [('切片与图片',
-                                                                    ' '.join('*'+e for e in sorted(EXT)))]
+    filetypes = [('可信的实验室结果', '*.pkl *.pickle')] if kind == 'results' else [('切片、图片和数值热图',
+                                                                    ' '.join('*'+e for e in sorted(BROWSE_EXT)))]
     path = filedialog.askopenfilename(parent=root, **opts, title='打开文件', filetypes=filetypes)
+if path and kind in ('heat','file') and path.lower().endswith(('.pkl','.pickle','.pt','.pth')):
+    from tkinter import messagebox
+    if not messagebox.askyesno('确认文件来源','仅打开可信来源的数值数据。继续读取？',parent=root):path=''
 root.destroy()
 sys.stdout.buffer.write(path.encode('utf8'))

@@ -13,6 +13,7 @@ from contextlib import suppress
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 import shlex
+from . import login
 
 
 def external_environment():
@@ -254,7 +255,9 @@ for line in sys.stdin:
     out.write(b'!'+json.dumps(str(e)).encode()+b'\n')
  out.flush()
 """
-WORKER = 'SLIDE_EXT='+repr(tuple(sorted(EXT)))+'\n'+NATIVE_WORKER+WORKER
+HEAT_EXT=('.npy','.npz','.h5','.hdf5','.pt','.pth','.pkl','.pickle','.csv','.json','.png','.tif','.tiff')
+BROWSE_EXT=set(EXT).union(HEAT_EXT)
+WORKER = 'SLIDE_EXT='+repr(tuple(sorted(BROWSE_EXT)))+'\n'+NATIVE_WORKER+WORKER
 
 
 class Connection:
@@ -280,11 +283,16 @@ class Connection:
         self.proc = None
         self.total = 0
 
+    def _spawn(self, command, **kwargs):
+        if login.password_host(self.host):
+            return login.Channel(self.host,None if command is self.sftp_command else command[-1])
+        return subprocess.Popen(command,env=external_environment(),**kwargs)
+
     def export_new(self, path, payload):
         """Keep writes separate from the reconnecting read-only session."""
         if not self.sftp_command:
             raise ValueError('导出需要 SFTP')
-        with subprocess.Popen(self.sftp_command, env=external_environment(), stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+        with self._spawn(self.sftp_command, stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as proc:
             timer=threading.Timer(180,proc.kill)
             timer.start()
@@ -324,14 +332,14 @@ class Connection:
                 try:
                     if self.proc is None or self.proc.poll() is not None:
                         self._disconnect()
-                        self.proc = subprocess.Popen(self.sftp_command if self.sftp_only else self.command, env=external_environment(), stdin=subprocess.PIPE,
+                        self.proc = self._spawn(self.sftp_command if self.sftp_only else self.command, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     if self.sftp_only:
                         timer=threading.Timer(self._timeout(op),self.proc.kill)
                         timer.start()
                         try:
-                            if self.sftp is None: self.sftp=SFTP(self.proc,tuple(EXT))
+                            if self.sftp is None: self.sftp=SFTP(self.proc,tuple(BROWSE_EXT))
                             result=self.sftp.call(op,path,params)
                             if isinstance(result,bytes): self.total+=len(result)
                         finally:
