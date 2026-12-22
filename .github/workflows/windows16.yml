@@ -40,6 +40,17 @@ jobs:
       - name: Add RC16 binary dependencies
         run: |
           python -m pip install --only-binary=:all: --no-deps --no-compile --target runtime/Lib/site-packages scipy==1.16.3 shapely==2.1.2 defusedxml==0.7.1 apsw==3.51.1.0 av==16.0.1 onnxruntime==1.23.2
+      - name: Strip build machine paths from wheel metadata
+        shell: python
+        run: |
+          from pathlib import Path
+          for module in ('scipy','numpy'):
+              path=Path('runtime/Lib/site-packages')/module/'__config__.py'
+              data=path.read_bytes()
+              for home in (rb'C:\Users\runneradmin',b'C:/Users/runneradmin'):
+                  data=data.replace(home,b'<build-home>')
+              compile(data,str(path),'exec')
+              path.write_bytes(data)
       - name: Package
         run: python desktop/package.py
       - name: Exercise extracted package on public SVS
