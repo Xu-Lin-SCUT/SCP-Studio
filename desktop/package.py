@@ -35,6 +35,9 @@ with ZipFile(temp) as bundle:
         assert not name.endswith(('.pem','.key','.sqlite3','.pfx','.env'))
         if name.endswith(('.js','.md','.html','.py','.json','.txt','.cmd')):
             data=bundle.read(name).lower()
+            if name.endswith('/site-packages/cryptography/hazmat/primitives/serialization/ssh.py'):
+                # Library delimiter declaration, not a stored key.
+                data=data.replace(b'_sk_start = b"-----begin openssh private key-----"',b'',1)
             if any(v in data for v in (str(Path.home()).lower().encode(),Path.home().as_posix().lower().encode(),b'-----begin openssh private key')):
                 raise ValueError(name)
 os.replace(temp,target)

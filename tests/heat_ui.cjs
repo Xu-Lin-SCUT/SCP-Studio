@@ -56,6 +56,32 @@ const {chromium}=require("playwright-core"),assert=require("node:assert/strict")
   await p.click("#cpUse");
   await p.waitForFunction(()=>document.querySelector("#loginMode")?.value==="password");
   assert.equal(await p.inputValue("#user"),"tester");
+  await p.keyboard.press("Escape");
+  for (const remote of [false,true]){
+    for (const ext of ["npy","npz","h5","hdf5","pt","pth","pkl","pickle","csv","json","png","tif","tiff"]){
+      const image=["png","tif","tiff"].includes(ext);
+      if(remote){
+        await p.click("#ssh");
+        await p.waitForFunction(()=>document.querySelector("#loginMode")?.disabled===false);
+        await p.selectOption("#loginMode","password");
+        await p.selectOption("#accounts",{index:1});
+        await p.check("#filesOnly");
+        if(image)await p.check("#asHeat");
+        await p.click("#listSSH");
+        await p.click('[data-name="a.'+ext+'"]');
+      }else await p.click(image?"#heatLocal":"#open");
+      await loaded();
+      assert.equal(await p.innerText(".heatPanel b"),"a."+ext);
+      await p.mouse.move(10,10);
+      await p.hover(".pane");
+      await p.waitForSelector(".heatTip");
+      assert.match(await p.innerText(".heatTip"),/136/);
+      await p.click("#heatRemove");
+      console.log("PASS",remote?"SSH":"local",ext);
+    }
+  }
+  await p.click("#heatSSH");
+  await p.waitForFunction(()=>document.querySelector("#loginMode")?.value==="password");
   await p.click("#logout");
   await p.waitForFunction(()=>document.querySelector("#logout").disabled);
   assert.deepEqual(errors,[]);

@@ -91,12 +91,16 @@ def verify(d,port):
     heat.maps.clear()
     if '--ui' in sys.argv:
         with server.Server(('127.0.0.1',0),server.Handler) as http:
-            server.browse=lambda kind:str(d/'a.npy')
+            with h5py.File(d/'a.h5','r+') as f:f['coords'].attrs['patch_size']=3000
+            (d/'a.json').write_text(json.dumps(dict(coords=[[0,0]],scores=[136],patch_size=3000)))
+            picks=iter(['.npy',*heat.EXT])
+            server.browse=lambda kind:str(d/('a'+next(picks)))
             threading.Thread(target=http.serve_forever,daemon=True).start()
             try:subprocess.run(['node','tests/heat_ui.cjs',str(http.server_port),str(port)],check=True,env=dict(os.environ,TEMP=str(d.parent),TMP=str(d.parent)))
             finally:
                 for host in list(login.sessions):login.logout(host)
                 for conn in server.connections.values():conn.close()
+                server.connections.clear()
                 http.shutdown()
 
 async def main():
@@ -111,6 +115,6 @@ async def main():
                 sftp_factory=lambda chan:asyncssh.SFTPServer(chan,chroot=os.fsencode(d))) as listener:
             try:await asyncio.to_thread(verify,d,listener.get_port())
             finally:
-                heat.maps.clear()
+                for token in list(heat.maps):heat.request(dict(action='close',token=token))
                 for host in list(login.sessions):login.logout(host)
 if __name__=='__main__':asyncio.run(main())

@@ -63,6 +63,18 @@ class Heat:
         self.config=None
         self.version=0
 
+    def close(self):
+        with self.lock:
+            for value in self.obj.values():
+                if isinstance(value,Tiff):
+                    value.file.close()
+                elif isinstance(value,np.memmap):
+                    value._mmap.close()
+                elif type(value).__module__.startswith('h5py.') and value.id.valid:
+                    value.file.close()
+            if isinstance(self.src,Source):
+                self.src.close()
+
     def info(self):
         d=self.obj
         patch=scalar(d,'patch_size',0)
@@ -253,7 +265,7 @@ def load(path,conn=None):
     if ext not in EXT:raise ValueError('不支持该热图类型')
     with slots:
         item=Heat(Source(conn,path) if conn else Path(path),ext,Path(path).name)
-        return remember(item)
+    return remember(item)
 
 
 def remember(item):
@@ -261,7 +273,8 @@ def remember(item):
     with guard:
         token=secrets.token_hex(16)
         maps[token]=item
-        if len(maps)>8:maps.popitem(last=False)
+        old=maps.popitem(last=False)[1] if len(maps)>8 else None
+    if old:old.close()
     return dict(token=token,**info)
 
 
@@ -270,14 +283,17 @@ def request(q):
         with slots:
             return remember(Heat(None,None,'SCP',q['result']))
     token=q['token']
+    if q['action']=='close':
+        with guard:old=maps.pop(token,None)
+        if old:old.close()
+        return {}
     with guard:
-        if q['action']=='close':
-            maps.pop(token,None)
-            return {}
         if token not in maps:raise ValueError('热图缓存已释放，请重新导入')
         maps.move_to_end(token)
         item=maps[token]
     with item.lock,slots:
+        with guard:
+            if token not in maps:raise ValueError('热图已关闭')
         if q['action']=='configure':
             previous=vars(item).copy()
             try:return item.configure(q)
