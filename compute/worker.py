@@ -85,25 +85,95 @@ def open_input(source):
             from scp.kfb import KFB
         else:
             from scp_kfb import KFB
-        return closing(KFBRegions(KFB(source)))
-    import openslide
-    try:
-        return openslide.OpenSlide(str(source))
-    except openslide.OpenSlideUnsupportedFormatError as exc:
-        raise ValueError(f'计算节点 OpenSlide 无法解码 {source.suffix}。请检查格式与配套文件，或改用本机区域推理。') from exc
+        return closing(TileRegions(KFB(source)))
+    ext=source.suffix.lower()
+    if ext in ('.ibl','.sdpc','.zyp'):
+        if __package__:
+            from scp.vendor import READERS
+        else:
+            from scp_vendor import READERS
+        return closing(TileRegions(READERS[ext](source)))
+    if ext not in ('.jpg','.jpeg','.bmp','.webp','.png'):
+        try:
+            import openslide
+        except (ImportError,OSError) as exc:
+            if ext not in ('.tiff','.tif','.qptiff'):
+                raise ValueError('计算节点缺少 OpenSlide，请检查计算 Python 环境') from exc
+        else:
+            try:
+                return openslide.OpenSlide(str(source))
+            except openslide.OpenSlideUnsupportedFormatError as exc:
+                if ext not in ('.tiff','.tif','.qptiff','.svs','.ndpi'):
+                    raise ValueError(f'计算节点 OpenSlide 无法解码 {ext}，请检查版本及配套文件') from exc
+    return closing(RasterRegions(source))
 
 
-class KFBRegions:
+class RasterRegions:
+    """Decode small images once. Keep large inputs lazy and crop before transfer."""
+    def __init__(self,source):
+        from PIL import Image
+        self.image=self.vips=None
+        self.level_downsamples=[1]
+        try:
+            with Image.open(source,formats=['JPEG','BMP','WEBP','PNG','TIFF']) as im:
+                if im.width*im.height<=16000000 and im.mode in ('RGB','RGBA','L','P','LA'):
+                    if im.format=='TIFF' and im.mode=='L' and getattr(im,'n_frames',1)>1:
+                        raise ValueError('多通道 TIFF 需明确核染通道，不能直接当作 HE 输入')
+                    self.dimensions=im.size
+                    self.image=im.convert('RGBA')
+                    return
+        except (Image.DecompressionBombError,OSError):
+            pass
+        os.environ.setdefault('VIPS_CONCURRENCY','1')
+        try:
+            import pyvips
+        except (ImportError,OSError) as exc:
+            raise ValueError('大图或特殊 TIFF 需要计算环境提供 pyvips 与 libvips，请检查解码依赖') from exc
+        pyvips.cache_set_max_mem(64<<20)
+        try:
+            im=pyvips.Image.new_from_file(str(source),access='random')
+        except pyvips.Error as exc:
+            raise ValueError('计算节点 libvips 无法打开图片，请检查格式和文件完整性') from exc
+        if im.format!='uchar' or im.interpretation not in ('srgb','b-w') or im.bands not in (1,2,3,4):
+            raise ValueError('当前模型输入需要 8 位 RGB 或灰度，不自动选择多光谱通道')
+        if im.bands<=2 and im.get_typeof('n-pages') and im.get('n-pages')>1:
+            raise ValueError('多通道图像请明确指定核染通道')
+        self.dimensions=(im.width,im.height)
+        self.vips=im
+
+    def get_best_level_for_downsample(self,scale):
+        return 0
+
+    def read_region(self,location,level,size):
+        from PIL import Image
+        x,y=location
+        w,h=size
+        if w*h>16777216:
+            raise ValueError('单层图单次读取过大，请减小降采样倍数或图块边长')
+        if self.image is not None:
+            return self.image.crop((x,y,x+w,y+h))
+        part=self.vips.crop(x,y,w,h)
+        return Image.frombytes({1:'L',2:'LA',3:'RGB',4:'RGBA'}[part.bands],size,part.write_to_memory()).convert('RGBA')
+
+    def close(self):
+        if self.image is not None:self.image.close()
+        self.vips=None
+
+
+class TileRegions:
     """Bounded per-job tile cache. Locations are always level-zero pixels."""
     def __init__(self, reader):
         from functools import lru_cache
         self.dimensions=(reader.w,reader.h)
         self.level_downsamples=[1<<d for d in range(reader.max_level+1)]
-        self.get_tile=lru_cache(maxsize=16)(reader.tile)
+        self.db=getattr(reader,'db',None)
+        fetch=reader.tile if hasattr(reader,'tile') else lambda z,x,y:reader.read(z,x,y,'rgb')
+        self.get_tile=lru_cache(maxsize=16)(fetch)
         self.max_level=reader.max_level
 
     def close(self):
         self.get_tile.cache_clear()
+        if self.db is not None:self.db.close()
 
     def get_best_level_for_downsample(self,scale):
         return min(self.max_level,int(math.log2(scale)))
@@ -137,7 +207,12 @@ def run(folder):
     import numpy as np
     from PIL import Image
     source=Path(spec['path'])
-    stat=source.stat()
+    try:
+        stat=source.stat()
+    except FileNotFoundError as exc:
+        raise ValueError('计算节点看不到原片，请检查共享挂载和路径') from exc
+    except PermissionError as exc:
+        raise ValueError('计算节点没有读取原片的权限') from exc
     if [stat.st_size,stat.st_mtime_ns]!=spec['fingerprint']:
         raise ValueError('输入切片已变化')
     with open_input(source) as slide:
@@ -147,6 +222,8 @@ def run(folder):
         tile,step,batch,scale=[spec[k] for k in ('tile','stride','batch','scale')]
         level=slide.get_best_level_for_downsample(scale)
         ratio=slide.level_downsamples[level]
+        if math.ceil(min(w,tile*scale)/ratio)*math.ceil(min(h,tile*scale)/ratio)>16777216:
+            raise ValueError('单次解码区域过大，请减小降采样倍数或图块边长')
         span=step*scale
         rows,cols=math.ceil(h/span),math.ceil(w/span)
         total=rows*cols

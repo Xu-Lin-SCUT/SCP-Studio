@@ -56,6 +56,30 @@ class Compute(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(compute.bundle())) as z:
             self.assertEqual(z.read('agent/scp_kfb.py'),(compute.ROOT/'scp/kfb.py').read_bytes())
 
+    def test_raster_and_ibl(self):
+        import sqlite3
+        from compute.worker import open_input
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as td:
+            d=Path(td)
+            image=Image.new('RGB',(73,61),(70,22,201))
+            for ext in ('jpg','JPEG','bmp','png','webp','tif','TIFF'):
+                path=d/('test.'+ext)
+                image.save(path)
+                with open_input(path) as slide, Image.open(path) as ref:
+                    self.assertEqual(slide.dimensions,image.size)
+                    self.assertEqual(slide.read_region((55,49),0,(18,12)).getpixel((17,11)),ref.convert('RGBA').getpixel((72,60)))
+            path=d/'test.ibl'
+            db=sqlite3.connect(path)
+            db.executescript("create table tbl_base_info(total_img_width,total_img_height,tile_width,tile_height,max_zoom_rate,pixel_size);insert into tbl_base_info values(73,61,73,61,40,0.00025);create table tbl_tileex_info(layer,col,row,data);")
+            db.execute("insert into tbl_tileex_info values(0,0,0,?)",((d/'test.png').read_bytes(),))
+            db.commit()
+            db.close()
+            with open_input(path) as slide:
+                self.assertEqual(slide.read_region((1,1),0,(72,60)).getpixel((71,59)),(70,22,201,255))
+            with zipfile.ZipFile(io.BytesIO(compute.bundle())) as z:
+                self.assertIn('agent/scp_vendor.py',z.namelist())
+
     def test_streaming_edge(self):
         import sys
         from compute import worker

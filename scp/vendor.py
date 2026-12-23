@@ -9,7 +9,7 @@ import uuid
 
 import numpy as np
 from PIL import Image
-from .stains import transform,profile
+
 
 
 class Vendor:
@@ -46,6 +46,7 @@ class Vendor:
 
     @cached_property
     def basis(self):
+        from .stains import profile
         return profile(self.read(min(9,self.max_level),0,0,'rgb'))
 
     def read(self,z,x,y,mode):
@@ -84,6 +85,8 @@ class Vendor:
                     self.cache.move_to_end(key)
                     image.paste(self.cache[key],(i*self.tw-a,j*self.th-b))
         if factor>1: image=image.resize((w,h),Image.Resampling.LANCZOS)
+        if mode=="rgb":return image
+        from .stains import transform
         return transform(image,mode,self.basis if mode=='norm' else None)
 
 
@@ -114,23 +117,27 @@ def remote_db(src):
 class IBL(Vendor):
     vendor='IBL'
     def open(self):
-        import apsw
         if self.readat(0,16)!=b'SQLite format 3\0':
             raise ValueError('IBL 文件头无效')
         try:
-            self._connect(apsw)
+            self._connect()
         except Exception as exc:
             if hasattr(self,'db'):self.db.close()
             raise ValueError('IBL 数据库或图块索引无法读取') from exc
 
-    def _connect(self,apsw):
+    def _connect(self):
         if self.src:
+            import apsw
             self.db,self.vfs=remote_db(self.src)
+            self.db.config(apsw.SQLITE_DBCONFIG_TRUSTED_SCHEMA,0)
+            self.db.limit(apsw.SQLITE_LIMIT_LENGTH,8388608)
         else:
-            self.db=apsw.Connection(self.path.as_uri()+'?immutable=1',
-                                    flags=apsw.SQLITE_OPEN_READONLY|apsw.SQLITE_OPEN_URI)
-        self.db.config(apsw.SQLITE_DBCONFIG_TRUSTED_SCHEMA,0)
-        self.db.limit(apsw.SQLITE_LIMIT_LENGTH,8388608)
+            import sqlite3
+            self.db=sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro&immutable=1',
+                                    uri=True,check_same_thread=False)
+            self.db.execute('pragma trusted_schema=off')
+            if hasattr(self.db,'setlimit'):
+                self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,8388608)
         self.db.execute('pragma query_only=on')
         self.db.execute('pragma cache_size=-8192')
         self.w,self.h,self.tw,self.th,self.power,mm=next(self.db.execute(
@@ -143,8 +150,9 @@ class IBL(Vendor):
             self.pyramid.append(dict(width=math.ceil(self.w/2**i),height=math.ceil(self.h/2**i),downsample=2**i))
 
     def decode(self,level,x,y):
-        row=next(self.db.execute('select data from tbl_tileex_info where layer=? and col=? and row=?',(level,x,y)),None)
+        row=next(self.db.execute('select case when length(data)<=8388608 then data end from tbl_tileex_info where layer=? and col=? and row=?',(level,x,y)),None)
         if row is None:return Image.new('RGB',(self.tw,self.th),'white')
+        if not row[0]:raise ValueError('IBL 图块过大或为空')
         with Image.open(BytesIO(row[0]),formats=['JPEG','PNG']) as im:
             if im.width>self.tw or im.height>self.th: raise ValueError('IBL 图块尺寸不匹配')
             return im.convert('RGB')
@@ -180,7 +188,6 @@ class SDPC(Vendor):
             pos=nxt
 
     def decode(self,level,x,y):
-        import av
         cols,rows,offsets=self.offsets[level]
         if x>=cols or y>=rows:raise ValueError('SDPC 索引越界')
         idx=y*cols+x
@@ -190,6 +197,10 @@ class SDPC(Vendor):
             with Image.open(BytesIO(data),formats=['JPEG']) as im:
                 if im.size!=(self.tw,self.th):raise ValueError('SDPC 图块尺寸异常')
                 return im.convert('RGB')
+        try:
+            import av
+        except ImportError as exc:
+            raise ValueError('此 SDPC 使用 HEVC 编码，计算 Python 环境需要 PyAV（av）') from exc
         ctx=av.CodecContext.create('hevc','r')
         ctx.thread_count=1
         ctx.options={'max_pixels':'4194304'}

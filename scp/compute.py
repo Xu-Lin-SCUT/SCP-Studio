@@ -35,6 +35,7 @@ def bundle():
     payload=io.BytesIO()
     with zipfile.ZipFile(payload,'w',zipfile.ZIP_DEFLATED) as z:
         z.write(ROOT/'scp'/'kfb.py','agent/scp_kfb.py')
+        z.write(ROOT/'scp'/'vendor.py','agent/scp_vendor.py')
         for name in ('worker.py','control.py'):
             z.write(ROOT/'compute'/name,'agent/'+name)
         for name in ('versatile_he.onnx','LICENSE.txt','README.txt'):
@@ -167,5 +168,7 @@ root=pathlib.Path(sys.argv[1]).expanduser()
 v=root/'venv'
 if not v.exists():subprocess.check_call([sys.executable,'-m','venv',str(v)])
 subprocess.check_call([str(v/'bin/python'),'-m','pip','install','--only-binary=:all:','numpy','Pillow','openslide-python','openslide-bin','onnxruntime'],stdout=sys.stderr)
+for extra in (['av'],['pyvips','pyvips-binary']):
+    subprocess.run([str(v/'bin/python'),'-m','pip','install','--only-binary=:all:',*extra],stdout=sys.stderr)
 print('{}')
 """
