@@ -4,8 +4,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import os
 
 root = Path(__file__).resolve().parents[1]
-target = root/'SCP-Studio-Windows-x64-0.3.1-rc17.zip'
-patterns = ['runtime/**/*','models/versatile_he.onnx','models/*.txt','web/*.js','web/*.html','web/*.css','web/*.svg','web/*.ico',
+target = root/'SCP-Studio-Windows-x64-0.3.1-rc18.zip'
+patterns = ['accelerators/directml/onnxruntime/__init__.py','accelerators/directml/onnxruntime/capi/*','accelerators/directml/onnxruntime/LICENSE','accelerators/directml/onnxruntime/ThirdPartyNotices.txt','accelerators/directml/onnxruntime/Privacy.md','runtime/**/*','models/versatile_he.onnx','models/*.txt','web/*.js','web/*.html','web/*.css','web/*.svg','web/*.ico',
             'web/*LICENSE.txt','scp/*.py','desktop/LICENSE.txt','desktop/NOTICE.txt',
             'desktop/SCP-Studio.exe','desktop/Microsoft.Web.WebView2.Core.dll',
             'desktop/Microsoft.Web.WebView2.WinForms.dll','desktop/WebView2Loader.dll',

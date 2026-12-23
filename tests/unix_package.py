@@ -58,6 +58,8 @@ def check(url,port):
     pixels=read(local)
     assert len(pixels)==512*512*3
     assert call('api/models',{})==['versatile_he']
+    assert 'cpu' in call('api/local-engines',{})[0]['devices']
+    assert len(call('api/stain-matrix',dict(id=local,scheme='he',method='fixed')))==2
     result=call('api/predict',dict(id=local,model='versatile_he',rect=[854,1228,512,512]))
     assert len(result['nucleus_info']['type'])>0
     print('PASS local SVS and HE model',flush=True)

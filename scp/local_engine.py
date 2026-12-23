@@ -11,7 +11,7 @@ import numpy as np
 
 from .onnx_worker import PROVIDERS
 _driver=None
-_extra=Path(__file__).resolve().parents[1]/'.local'/'ort-dml'
+_extra=Path(__file__).resolve().parents[1]/'accelerators'/'directml'
 def invoke(python,extra=None,args=(),data=None):
     options=['-I','-X','utf8']
     if extra:
