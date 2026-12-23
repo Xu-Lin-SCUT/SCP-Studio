@@ -1,4 +1,4 @@
-"""Bounded local CPU inference on original-resolution slide regions."""
+"""Bounded local inference on original-resolution slide regions."""
 import hashlib
 from functools import lru_cache
 from pathlib import Path
@@ -6,20 +6,20 @@ import threading
 import time
 import numpy as np
 from PIL import Image
+from .local_engine import external_candidates
+from .onnx_worker import create_session, candidates
 
 ROOT=Path(__file__).resolve().parents[1]/'models'
 # Original StarDist v0.1 grids, probability thresholds and overlap thresholds.
 MODELS={
     'versatile_he':('StarDist · HE',2,0.6924782541382084,0.3,'c3b0da818e7ba529a6f9e4ff8b4a91a3c68c96a240dc85bea1a58eb532db0f36'),
-    'versatile_fluo':('StarDist · 荧光',2,0.479071463157368,0.3,'31a2fa45dce9ddd554a65c9a43bc2cdb98e3b1388f5a4689ac024badbb9dc9de'),
-    'paper_dsb2018':('StarDist · DSB 2018 荧光',1,0.4178193636640508,0.5,'d50564863ffc9fcadc9d27106e8d965d4bb3a5e06f673caa50d73016ab6c566e')
 }
 slot=threading.Lock()
 LIMIT=1024
 
 
 @lru_cache(maxsize=1)
-def session(name):
+def session(name,device="cpu"):
     import onnxruntime as ort
     file=ROOT/(name+'.onnx')
     if not file.is_file():raise ValueError('当前版本缺少模型文件，请使用包含模型的客户端')
@@ -30,7 +30,7 @@ def session(name):
     opts.intra_op_num_threads=2
     opts.inter_op_num_threads=1
     opts.add_session_config_entry('session.intra_op.allow_spinning','0')
-    return ort.InferenceSession(raw,sess_options=opts,providers=['CPUExecutionProvider'])
+    return create_session(ort,raw,device,opts)
 
 
 def region(slide,rect,mode):
@@ -45,28 +45,6 @@ def region(slide,rect,mode):
             out.paste(tile,(col*512-x,row*512-y))
     return np.asarray(out)
 
-
-def candidates(model,pixels,grid,threshold):
-    # Reflect at image boundaries and discard context predictions, so that each
-    # grid point belongs to exactly one tile. Suppression crosses tile seams.
-    height,width=pixels.shape[:2]
-    halo=48
-    padded=np.pad(pixels,((halo,halo+(-height)%256),(halo,halo+(-width)%256),(0,0)),mode='reflect')
-    centers=[];sizes=[];scores=[]
-    for top in range(0,height,256):
-        for left in range(0,width,256):
-            block=padded[top:top+256+2*halo,left:left+256+2*halo]
-            prob,dist=model.run(None,{'image':np.ascontiguousarray(block.transpose(2,0,1)[None])})
-            start=halo//grid
-            rows,cols=np.nonzero(prob[0,0,start:start+256//grid,start:start+256//grid]>threshold)
-            x=left+cols*grid
-            y=top+rows*grid
-            keep=(x<width)&(y<height)
-            centers.append(np.column_stack((x[keep],y[keep])))
-            u,v=rows[keep]+start,cols[keep]+start
-            scores.append(prob[0,0,u,v])
-            sizes.append(dist[0,:,u,v])
-    return np.concatenate(centers),np.maximum(.001,np.concatenate(sizes)),np.concatenate(scores)
 
 
 def suppress(centers,radii,scores,threshold):
@@ -115,22 +93,23 @@ def _predict(slide,params):
     if not .2<=threshold<=.99:raise ValueError('阈值范围为 0.2 至 0.99')
     x,y,w,h=map(int,params['rect'])
     channels=int(getattr(slide,'channels',0) or getattr(getattr(slide,'fluorescence',None),'channels',0) or 0)
-    mode='rgb'
-    if channels:
-        if name=='versatile_he':raise ValueError('多通道图像请选择荧光模型和核染通道')
-        ch=int(params.get('channel',0))
-        if not 0<=ch<channels:raise ValueError('核染通道无效')
-        mode=','.join('1' if j==ch else '0' for j in range(channels))
-    rgb=region(slide,[x,y,w,h],mode)
+    if channels:raise ValueError('内置 HE 模型仅适用于明场 RGB 图像')
+    rgb=region(slide,[x,y,w,h],'rgb')
     if min(h,w)<16:raise ValueError('区域过小，至少需要 16 × 16 像素')
-    pixels=rgb if name=='versatile_he' else rgb.max(axis=2,keepdims=True)
+    pixels=rgb
     if np.all(pixels==pixels[0,0]):raise ValueError('选区没有可识别的对比度')
     low,high=np.percentile(pixels,[1,99.8])
     if high<=low:
         low,high=float(pixels.min()),float(pixels.max())
     if high<=low:raise ValueError('选区没有可识别的对比度')
     pixels=(pixels.astype('f4')-np.float32(low))/np.float32(high-low)
-    centers,radii,scores=candidates(session(name),pixels,grid,threshold)
+    device=params.get('device','cpu')
+    env=params.get('environment','builtin')
+    if env=='builtin':
+        centers,radii,scores=candidates(session(name,device),pixels,grid,threshold)
+    else:
+        centers,radii,scores=external_candidates(env,device,ROOT/(name+'.onnx'),MODELS[name][-1],pixels,grid,threshold)
+
     centers+=np.array([x,y])
     roi=params.get('roi')
     if roi:
@@ -152,4 +131,4 @@ def _predict(slide,params):
         out['prob'].append(round(float(scores[i]),5))
     count=len(out['type'])
     return dict(properties=dict(nucleus_info={'预测核':dict(type=1,color=[0,210,164],number=count)}),
-                nucleus_info=out,status=f'{title} · {count} 个预测核 · 左上 ({x}, {y}) · {w} × {h} px · {time.monotonic()-start:.1f} 秒')
+                nucleus_info=out,status=f'{title} · {device.upper()} · {count} 个预测核 · 左上 ({x}, {y}) · {w} × {h} px · {time.monotonic()-start:.1f} 秒')

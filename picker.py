@@ -18,6 +18,10 @@ if kind == 'save':
     suffix=Path(name).suffix
     path=filedialog.asksaveasfilename(parent=root,**opts,title='导出到本机',initialfile=name,
                                       defaultextension=suffix,filetypes=[(suffix,'*'+suffix)])
+elif kind == 'python':
+    from tkinter import messagebox
+    path=filedialog.askopenfilename(parent=root,title='选择可信 Python 环境',filetypes=[('Python','python*.exe'),('所有文件','*')])
+    if path and not messagebox.askyesno('运行本机环境','将运行所选解释器并加载 NumPy 和 ONNX Runtime。仅选择可信环境。继续？',parent=root):path=''
 elif kind == 'heat':
     from scp.heatfiles import EXT as HEAT_EXT
     path=filedialog.askopenfilename(parent=root,**opts,title='打开数值热图',filetypes=[('热图',' '.join('*'+e for e in HEAT_EXT))])

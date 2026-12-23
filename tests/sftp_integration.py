@@ -62,7 +62,7 @@ def check(directory, port, known):
             assert (slide.w,slide.h)==(local.w,local.h)
             assert info["levels"]==local.info()["levels"]==(12 if name.endswith('.kfb') else 1)
             if name.endswith('.kfb'):
-                for mode in ('rgb','h','e','dab','norm'):
+                for mode in ('rgb','h','e','dab','norm','od:0:1:0.65,0.7,0.29,0.07,0.99,0.11','od:1:0:0.65,0.7,0.29,0.27,0.57,0.78'):
                     np.testing.assert_array_equal(np.asarray(slide.read(11,0,0,mode)),
                                                   np.asarray(local.read(11,0,0,mode)))
             assert info["mpp"]==local.mpp

@@ -1,6 +1,7 @@
 import { heatPanel, bindHeat } from "./heat.js";
-import { inferenceDialog, heatDialog } from "./inference.js";
-import { computeDialog } from "./compute.js";
+import { inferenceDialog } from "./inference.js";
+import { validate } from "./marks.js";
+import { confirmCoordinates } from "./checks.js";
 import { importDocument } from "./sidebar.js";
 import { remoteBrowser, remoteSave } from "./remote.js";
 import {
@@ -339,12 +340,43 @@ export class Results {
     if (remote) return remoteSave(p.app,name,bytes,done);
     if (await download(name,bytes)) done();
   }
+  copyContours(p,key){
+    const data=this.raw[key],props=this.raw.properties[key],r=p.rec;
+    const types=new Map(Object.entries(props).map(([name,v])=>[String(v.type),[name,v.color]]));
+    const cats=Object.create(null),annotation=[];
+    let skipped=0;
+    for(const [i,ring] of data.contour.entries()){
+      const entry=types.get(typeKey(key,data.type[i]));
+      if(!entry||!Array.isArray(ring)||ring.length<3){skipped++;continue;}
+      const [name,rgb]=entry,color=[...rgb.slice(0,3),255];
+      let type=name,n=1;
+      while(Object.hasOwn(r.cats,type)||Object.hasOwn(cats,type)){
+        const old=Object.hasOwn(cats,type)?cats[type]:r.cats[type];
+        if(old.slice(0,3).join()===color.slice(0,3).join())break;
+        type=name+" ("+(++n)+")";
+      }
+      cats[type]=color;
+      annotation.push({type,tool:"多边形",location:ring.map(q=>[...point(q)])});
+    }
+    if(!annotation.length)throw Error("没有可转换的轮廓，单独的中心点不能恢复边界");
+    const raw={image_path:p.meta.name,color_and_type:cats,annotation};
+    const doc=validate(raw,p.meta);
+    if(!confirmCoordinates(raw,p.meta)||!confirm("追加 "+annotation.length+" 个多边形，跳过 "+skipped+" 条缺少类别或轮廓的结果。保留原图层并隐藏，可撤销标注追加。继续吗？"))return;
+    p.draw.cancel();p.app.tab="marks";
+    for(const l of this.layers)if(l.key===key)l.show=false;
+    r.replaceItems(()=>{
+      r.sel=r.items.length;
+      r.data.cats={...r.cats,...doc.cats};
+      for(const item of doc.items)r.items.push(item);
+      r.cat=doc.items[0].type;
+    });
+    p.hidden=false;p.changed();p.app.refresh();
+    toast("已追加 "+annotation.length+" 条可编辑标注，修改后请另存 JSON 或重新导出 PKL");
+  }
   panel(p) {
     const grid = p.grid;
     $("#panel").innerHTML =
-      '<div class="block">'+button("inference","","使用本机 CPU 运行预训练模型","模型推理 · 细胞核分割","primary wide")+
-      (p.meta.remote?button("computeJob","","计算节点直接读取原片","服务器推理 · 整片 / 区域","line wide")+
-        button("heatJob","","旧版图块上传模式","Slurm · 局部核热图","line wide"):"")+'</div>'+
+      '<div class="block">'+button("inference","","本机环境、GPU、服务器与 Slurm","模型推理","primary wide")+'</div>'+
       heatPanel(p) +
       '<div class="block"><h3>分析结果</h3><div class="row" style="margin-top:12px">' +
       button("json", "upload", "", "导入 JSON", "line grow") +
@@ -377,6 +409,8 @@ export class Results {
           this.alpha +
           '"></label>'
         : "") +
+      ["contour_info","nucleus_info"].map(key=>this.raw[key]?.contour?.length
+        ?button("copy_"+key,"","追加到标注页，保留原图层","复制"+names[key]+"到标注页","line wide"):"").join("")+
       (this.raw.nucleus_info
         ? button("nexport", "download", "", "导出细胞核 PKL", "line wide") + button("nssh","","","导出细胞核到服务器","line wide")
         : "") +
@@ -406,10 +440,8 @@ export class Results {
     bindHeat(p);
     const apply = data => importDocument(p.app, p, data);
     on("inference",()=>inferenceDialog(p,apply));
-    on("heatJob",()=>heatDialog(p,apply));
-    on("computeJob",async()=>{
-      const {active}=await api("ssh/options",{slideId:p.meta.id});
-      if(p.app.active===p)computeDialog(active,p,apply);
+    for(const key of ["contour_info","nucleus_info"])on("copy_"+key,()=>{
+      try{this.copyContours(p,key);}catch(e){toast(e.message);}
     });
     on("json", () => pick(".json", async f => apply(JSON.parse(await f.text()))));
     on("sshResults", () => remoteBrowser(p.app, "results", apply));

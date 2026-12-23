@@ -46,7 +46,6 @@ export async function remoteBrowser(app, kind = null, consume = null, output = n
     ${output ? '<label>文件名<input class="wide" id="remoteName"></label>' : ""}
     <div class="row" style="margin-top:14px">
       ${button("listSSH","folder-open","","浏览目录","primary")}
-      ${!kind?button("computeSettings","","","计算服务器","line"):""}
       ${button("fileSSH","","",output ? "保存到此目录" : "直接打开文件","line")}
     </div>
     ${!kind && app.main ? '<p><label><input type="checkbox" id="asPair"> 作为双窗副图打开</label></p>' : ""}
@@ -70,20 +69,6 @@ export async function remoteBrowser(app, kind = null, consume = null, output = n
     const profiles=await api("compute",{host:"localhost",action:"profiles"});
     if(!alias.isConnected)return;
     for(const name of profiles)if(!/^pwd-[a-f0-9]{24}$/.test(name)&&!options.hosts.includes(name))$("#hosts").append(new Option(name,name));
-    $("#computeSettings").onclick=async()=>{
-      const {computeDialog}=await import("./compute.js");
-      computeDialog(alias.value.trim(),null,null,async host=>{
-        await remoteBrowser(app);
-        if(!$("#accounts"))return;
-        $("#accounts").value=host;
-        $("#loginMode").value=$("#accounts").value?"password":"";
-        $("#loginMode").onchange();
-        if(!$("#accounts").value){
-          $("#alias").value=host;
-          $("#alias").dispatchEvent(new Event("input"));
-        }
-      });
-    };
   }
   const filesOnly = $("#filesOnly");
   const saved=options.locations,slides=options.slides;

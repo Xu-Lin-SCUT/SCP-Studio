@@ -99,6 +99,11 @@ def nuclei_file(data):
     props = data['properties']['nucleus_info']
     info = data['nucleus_info']
     result = {k: np.asarray(info[k]) for k in ['center', 'type']}
+    if info.get('prob') is not None:
+        scores=np.asarray(info['prob'],dtype=float)
+        if len(scores)!=len(result['type']) or not np.isfinite(scores).all():
+            raise ValueError('细胞核分数与类别不匹配')
+        result['prob']=scores
     if info.get('contour') is not None:
         result['contour'] = np.array([np.asarray(c) for c in info['contour']], dtype=object)
     for item in props.values():

@@ -1,3 +1,4 @@
+import {stainControls} from "./stain.js";
 import { confirmCoordinates } from "./checks.js";
 import { remoteSave } from "./remote.js";
 import {
@@ -236,9 +237,9 @@ export function exportOptions(app) {
     $("#formatHelp").hidden=dataset;
     $("#formatHelp").textContent = ({
     marks:"保留类别、几何形状、描述和测量。需要继续编辑时选 JSON。",
-    contour_info:"每个矩形或多边形生成一个区域，保留类别和颜色，忽略测量线。在图层中打开。",
+    contour_info:"每个矩形或多边形生成一个区域，保留类别和颜色，忽略测量线。导入后可在图层中复制为可编辑多边形。",
     nucleus_info:"每个多边形会被当作一个细胞核并计算质心。仅当所有多边形都逐核描绘时使用。忽略矩形和测量线，不会自动分割。",
-    edited:"保存分析图层中的细胞核及改类结果。",
+    edited:"保存原细胞核图层的分类与已有分数。若编辑了复制到标注页的轮廓，请选「手绘细胞核 PKL」。",
     view:"保存当前显示的玻片和叠加标注。",
     tasks:"导出切片库的任务进度。",
     matrix:"保存当前双窗的配准矩阵。"
@@ -483,13 +484,6 @@ export function info(app) {
   const p = app.active,
     m = p.meta,
     r = p.rec;
-  const options = {
-    rgb: "原始 RGB",
-    h: "苏木精 Hematoxylin",
-    e: "伊红 Eosin",
-    dab: "DAB",
-    norm: "HE 染色标准化",
-  };
   $("#panel").innerHTML =
     '<div class="block"><h3>图像显示与染色</h3>' +
     (m.channels
@@ -507,21 +501,7 @@ export function info(app) {
               "</span></label>",
           )
           .join("")
-      : '<select class="wide" id="mode" style="margin-top:14px">' +
-        Object.entries(options)
-          .map(
-            ([k, v]) =>
-              '<option value="' +
-              k +
-              '" ' +
-              (k === p.mode ? "selected" : "") +
-              ">" +
-              v +
-              "</option>",
-          )
-          .join("") +
-        "</select>") +
-    (m.channels ? "" : '<p class="muted">除原始 RGB 外均为软件按颜色计算的预览，不修改原片。苏木精估算蓝紫色成分，伊红估算粉红色成分，DAB 估算棕色成分，仅适合对应染色。HE 标准化用于减少色差。</p>') +
+      : '<div id="stainControls"></div>') +
     '</div><div class="block"><h3>切片信息</h3>' +
     field("文件", m.name) +
     '<div class="field"><span class="muted">染色类型</span><strong id="stainHint">识别中…</strong></div>' +
@@ -570,7 +550,7 @@ export function info(app) {
     label.textContent=result.label+"（"+result.source+"）";
     if(result.source==="图像推测")note.textContent="根据原始 RGB 概览估计，请核对染色记录。";
   });
-  if ($("#mode")) $("#mode").onchange = (e) => p.load(e.target.value);
+  if(!m.channels)stainControls(p,$("#stainControls"),p.stainRequest);
   all("[data-ch]").forEach((b, i) => {
     b.oninput = () => (b.nextElementSibling.textContent = b.value);
     b.onchange = () => {

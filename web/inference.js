@@ -25,19 +25,22 @@ export function bounds(p,scope) {
 
 export async function inferenceDialog(p,apply) {
   if(!p.ready)return toast("请等待图像加载完成");
-  const installed=await api("models",{});
-  if(p.app.active!==p)return;
-  if(!installed.some(k=>!p.meta.channels || k!=="versatile_he"))return toast("未安装可用于此图像的模型，内置 HE 模型仅适合明场图像");
   const m=p.meta,small=Math.max(m.width,m.height)<=1024;
   const mark=p.rec.selected,selected=mark && ["固定矩形","矩形","多边形"].includes(mark.tool);
-  modal("细胞核分割",`
-    <label>预训练模型<select id="net" class="wide">
-      ${m.channels?"":'<option value="versatile_he">StarDist · HE 明场</option>'}
-      <option value="versatile_fluo">StarDist · 荧光核</option>
-      <option value="paper_dsb2018">StarDist · DSB 2018 荧光核</option>
-    </select></label>
-    ${m.channels?'<label>核染通道<select id="netPlane">'+Array.from({length:m.channels},(_,i)=>'<option value="'+i+'">通道 '+(i+1)+'</option>').join("")+'</select></label>':""}
-    <p id="netHelp" class="muted"></p>
+  modal("模型推理",`
+    <div class="row"><button id="localNet" class="primary grow">本机</button><button id="remoteNet" class="line grow">服务器 / Slurm</button></div>
+    <section id="netRemote" hidden>
+      <p class="muted">${m.remote?"在当前切片所在服务器运行，可选整片、视野或标注外接框。":"整片推理需要服务器直接读取原片。请先通过 SSH 打开服务器上的切片，本机文件不会自动上传。"}</p>
+      ${m.remote?'<button id="computeJob" class="primary wide">整片 / 区域推理与任务管理</button><button id="heatJob" class="line wide">Slurm 局部核热图（旧版）</button>':""}
+      <button id="netSSH" class="line wide">SSH 登录与打开切片</button>
+      <button id="netSettings" class="line wide">选择服务器 · 部署与 Python 环境</button>
+    </section>
+    <section id="netLocal">
+    <label>模型<select id="net" class="wide"><option value="versatile_he">StarDist · HE 明场</option></select></label>
+    <small>仅用于 HE 明场细胞核分割。推理读取原始 RGB，不使用染色预览。</small>
+    <label>本机环境<select id="netEnv" class="wide"></select></label>
+    <div class="row"><label class="grow">设备<select id="netDevice"></select></label><button class="line" id="netPython">选择 Python</button></div>
+    <small id="netHelp">正在检测本机环境…</small>
     <label>推理范围<select class="wide" id="netScope">
       ${small?'<option value="full">整张图片</option>':""}
       <option value="center">视野中心 512 × 512 像素</option>
@@ -47,32 +50,89 @@ export async function inferenceDialog(p,apply) {
     <label class="field">检出阈值<input id="netThreshold" type="number" min="0.2" max="0.99" step="0.001" required></label>
     <small>调低阈值通常能检出更多核，也可能增加误检。仅供科研复核，不区分细胞类别。</small>
     <p id="netRegion"></p>
-    <p role="status" id="netStatus">本机 CPU 运行，按原图像素读取。关闭窗口会丢弃本次结果。请在换图前导出需要保留的预测。</p>
-    <button id="runNet" class="primary wide">开始分割</button>`);
+    <p role="status" id="netStatus">本机运行，按原图像素读取。关闭窗口会丢弃本次结果。请在换图前导出需要保留的预测。</p>
+    <button id="runNet" class="primary wide" disabled>开始推理</button></section>`);
   const model=$("#net"),scope=$("#netScope"),threshold=$("#netThreshold"),run=$("#runNet"),status=$("#netStatus");
-  for(const opt of [...model.options])if(!installed.includes(opt.value))opt.remove();
-  if(selected)scope.value="mark";
-  function selectModel(){
-    threshold.value=({versatile_he:.692,versatile_fluo:.479,paper_dsb2018:.418})[model.value];
-    $("#netHelp").textContent=model.value==="versatile_he"?"适合 HE 染色的 RGB 图像。不要用于 IHC 评分。":
-      m.channels?"请选择亮核、暗背景的核染通道。":"适合暗背景、亮核图像，按 RGB 最大值提取亮度。";
+  const env=$("#netEnv"),device=$("#netDevice"),help=$("#netHelp"),pick=$("#netPython");
+  const local=$("#netLocal"),remote=$("#netRemote"),tab=$("#localNet"),server=$("#remoteNet");
+  function switchTab(ssh){
+    local.hidden=ssh;remote.hidden=!ssh;
+    tab.className=(ssh?"line":"primary")+" grow";server.className=(ssh?"primary":"line")+" grow";
   }
+  tab.onclick=()=>switchTab(false);
+  server.onclick=()=>switchTab(true);
+  if(m.channels||m.remote)switchTab(true);
+  const openSSH=async(host)=>{
+    const {remoteBrowser}=await import("./remote.js");
+    await remoteBrowser(p.app);
+    if(!host||!$("#accounts"))return;
+    $("#accounts").value=host;
+    $("#loginMode").value=$("#accounts").value?"password":"";
+    $("#loginMode").onchange();
+    if(!$("#accounts").value){$("#alias").value=host;$("#alias").dispatchEvent(new Event("input"));}
+  };
+  on("netSSH",()=>openSSH());
+  async function compute(config){
+    const {computeDialog}=await import("./compute.js");
+    const {active,slides,profiles}=await api("ssh/options",{slideId:m.id});
+    const recent=profiles?.find(a=>a.seconds);
+    if(server.isConnected && $("dialog").open && p.app.active===p)
+      await computeDialog(active||slides[0]?.host||recent?.host,config?null:p,apply,openSSH);
+  }
+  on("netSettings",()=>compute(true).catch(e=>toast(e.message)));
+  on("computeJob",()=>compute(false).catch(e=>toast(e.message)));
+  on("heatJob",()=>heatDialog(p,apply).catch(e=>toast(e.message)));
+  if(selected)scope.value="mark";
+  threshold.value=.692;
+  const labels={cpu:"CPU",cuda:"GPU · CUDA",directml:"GPU · DirectML",coreml:"Core ML",rocm:"GPU · ROCm"};
+  let engines=[],available=false,busy=false;
+  function devices(){
+    const list=engines.find(e=>e.id===env.value)?.devices||[];
+    device.replaceChildren(...list.map(k=>new Option(labels[k],k)));
+    if(list.includes(p.netDevice))device.value=p.netDevice;
+    help.textContent=!available?(m.channels?"多通道图像不适用内置 HE 模型，请选择服务器模型。":"未找到内置 HE 模型。"):
+      (engines.some(e=>e.id==="dml")&&env.value==="builtin"?"使用 GPU 请将本机环境切到 DirectML。":"")+"可选含 NumPy 和 ONNX Runtime 的可信 Python，本次运行有效。设备取决于环境。";
+    selectRegion();
+  }
+  async function probe(choose){
+    busy=true;pick.disabled=env.disabled=device.disabled=run.disabled=true;
+    try{
+      const [installed,items]=await Promise.all([api("models",{}),api("local-engines",{choose})]);
+      if(!env.isConnected)return;
+      available=!m.channels&&installed.includes("versatile_he");
+      if(!items.length)return;
+      engines=items;
+      env.replaceChildren(...items.map(e=>new Option(e.label,e.id)));
+      if(choose && items.at(-1).id.length===64)env.value=items.at(-1).id;
+      else if(items.some(e=>e.id===p.netEnv))env.value=p.netEnv;
+      devices();
+    }catch(e){help.textContent=e.message;}
+    finally{busy=false;pick.disabled=env.disabled=device.disabled=false;selectRegion();}
+  }
+  env.onchange=()=>{p.netEnv=env.value;devices();};
+  device.onchange=()=>p.netDevice=device.value;
+  pick.onclick=()=>probe(true);
+  probe(false);
   function selectRegion(){
+    if(!run.isConnected)return;
     const [x,y,w,h]=bounds(p,scope.value);
-    run.disabled=Math.min(w,h)<16 || Math.max(w,h)>1024;
-    $("#netRegion").textContent=run.disabled?"范围需在 16 至 1024 原图像素之间，请缩小选区、放大视野或选择中心图块。":
+    const invalid=Math.min(w,h)<16 || Math.max(w,h)>1024;
+    run.disabled=invalid||busy||!available||!device.value;
+    if(!run.isConnected)return;
+    $("#netRegion").textContent=invalid?"范围需在 16 至 1024 原图像素之间，请缩小选区、放大视野或选择中心图块。":
       "左上角 ("+x+", "+y+") · "+w+" × "+h+" px";
   }
-  model.onchange=selectModel;
+
   scope.onchange=selectRegion;
-  selectModel();selectRegion();
+  selectRegion();
   on("runNet",async()=>{
     if(!threshold.reportValidity())return;
     const query={id:m.id,model:model.value,threshold:threshold.valueAsNumber,
-      channel:Number($("#netPlane")?.value||0),rect:bounds(p,scope.value)};
+      environment:env.value,device:device.value,rect:bounds(p,scope.value)};
     if(scope.value==="mark" && mark.tool==="多边形")query.roi={location:mark.location,holes:mark.holes};
     if(!p.results.dirty && p.results.raw.nucleus_info && !confirm("成功后将替换当前细胞核图层。需要保留的结果请先导出。继续吗？"))return;
-    const controls=[model,scope,threshold,run,$("#netPlane")].filter(Boolean);
+    const controls=[model,scope,threshold,run,env,device,pick,server].filter(Boolean);
+    p.netEnv=env.value;p.netDevice=device.value;
     controls.forEach(el=>el.disabled=true);
     status.textContent="正在读取图块并在本机分割…";
     const active=()=>status.isConnected && $("dialog").open && p.app.active===p;

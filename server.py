@@ -532,6 +532,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not state:return self.send_data({})
                 if data.get('cancel'):state['cancel']=True
                 return self.send_data(dict(state))
+            if path == '/api/stain-matrix':
+                from scp.stains import matrix
+                return self.send_data(matrix(get_remote(data['id']) or store.get(data['id']),
+                    data['scheme'],data['method'],data.get('rows')))
+            if path == '/api/local-engines':
+                from scp.local_engine import environments
+                selected=browse('python') if data.get('choose') else None
+                return self.send_data([] if selected=='' else environments(selected))
             if path == '/api/models':
                 from scp.inference import MODELS,ROOT as model_dir
                 return self.send_data([m for m in MODELS if (model_dir/(m+'.onnx')).is_file()])

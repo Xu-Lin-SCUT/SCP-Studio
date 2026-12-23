@@ -55,6 +55,9 @@ def main():
             if kind=='save':
                 choice=filedialog.asksaveasfilename(parent=window,initialfile=name,
                     defaultextension=Path(name).suffix,title='导出到本机',**opts)
+            elif kind=='python':
+                choice=filedialog.askopenfilename(parent=window,title='选择可信环境中的 Python 解释器')
+                if choice and not messagebox.askyesno('运行本机环境','将运行所选解释器及其依赖。仅选择可信环境。继续吗？',parent=window):choice=''
             elif kind in ('folder','resultFolder'):
                 choice = filedialog.askdirectory(parent=window, title='选择目录',**opts)
             else:

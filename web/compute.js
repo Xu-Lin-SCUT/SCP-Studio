@@ -212,7 +212,8 @@ export async function computeDialog(initial,p,apply,back){
   }
   await restore();
   if(p&&active()){
-    const list=await call("history");
+    let list=[];
+    try{list=await call("history");}catch(e){if(active())status.textContent=e.message;}
     if(!active())return;
     showJobs(list);
     await setup("probe");
