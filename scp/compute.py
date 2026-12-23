@@ -34,6 +34,7 @@ print('{}')
 def bundle():
     payload=io.BytesIO()
     with zipfile.ZipFile(payload,'w',zipfile.ZIP_DEFLATED) as z:
+        z.write(ROOT/'scp'/'kfb.py','agent/scp_kfb.py')
         for name in ('worker.py','control.py'):
             z.write(ROOT/'compute'/name,'agent/'+name)
         for name in ('versatile_he.onnx','LICENSE.txt','README.txt'):

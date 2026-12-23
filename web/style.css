@@ -900,3 +900,15 @@ article p {
 .heatTip {position:absolute;pointer-events:none;z-index:9;bottom:82px;left:50%;transform:translateX(-50%);max-width:80%;overflow-wrap:anywhere;border-radius:7px;background:#112b39e8;color:white;padding:6px 12px;font-size:13px}
 #loginBox {padding:8px 12px;border:1px solid #ccd9dd;border-radius:9px;margin:8px 0}
 #loginBox label {margin:5px 0}
+
+.item.active { flex-wrap: wrap; }
+#rectSize {
+  flex-basis: 100%;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  border-top: 1px solid #cce8e2;
+  padding: 5px 0 2px;
+}
+#rectSize .field { margin: 2px 0; gap: 5px; }
+#rectSize .field span:first-child { white-space: nowrap; }
+#rectSize .field span:last-child { font-weight: 600; }

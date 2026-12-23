@@ -77,6 +77,50 @@ def select_device(spec):
     return 'CPU'
 
 
+def open_input(source):
+    from contextlib import closing
+    if source.suffix.lower()=='.kfb':
+        # Use the exact viewer reader packaged alongside the deployed worker.
+        if __package__:
+            from scp.kfb import KFB
+        else:
+            from scp_kfb import KFB
+        return closing(KFBRegions(KFB(source)))
+    import openslide
+    try:
+        return openslide.OpenSlide(str(source))
+    except openslide.OpenSlideUnsupportedFormatError as exc:
+        raise ValueError(f'计算节点 OpenSlide 无法解码 {source.suffix}。请检查格式与配套文件，或改用本机区域推理。') from exc
+
+
+class KFBRegions:
+    """Bounded per-job tile cache. Locations are always level-zero pixels."""
+    def __init__(self, reader):
+        from functools import lru_cache
+        self.dimensions=(reader.w,reader.h)
+        self.level_downsamples=[1<<d for d in range(reader.max_level+1)]
+        self.get_tile=lru_cache(maxsize=16)(reader.tile)
+        self.max_level=reader.max_level
+
+    def close(self):
+        self.get_tile.cache_clear()
+
+    def get_best_level_for_downsample(self,scale):
+        return min(self.max_level,int(math.log2(scale)))
+
+    def read_region(self,location,level,size):
+        from PIL import Image
+        scale=self.level_downsamples[level]
+        x,y=(v//scale for v in location)
+        w,h=size
+        result=Image.new('RGBA',size)
+        for row in range(y//512,(y+h+511)//512):
+            for col in range(x//512,(x+w+511)//512):
+                tile=self.get_tile(self.max_level-level,col,row)
+                result.paste(tile,(col*512-x,row*512-y))
+        return result
+
+
 def run(folder):
     spec=json.loads((folder/'request.json').read_text('utf8'))
     if (folder/'cancel').exists():
@@ -91,15 +135,14 @@ def run(folder):
         os.environ['CUDA_VISIBLE_DEVICES']=''
     print(device,'step',os.getenv('SLURM_STEP_ID','-'),flush=True)
     import numpy as np
-    import openslide
     from PIL import Image
     source=Path(spec['path'])
     stat=source.stat()
     if [stat.st_size,stat.st_mtime_ns]!=spec['fingerprint']:
         raise ValueError('输入切片已变化')
-    with openslide.OpenSlide(str(source)) as slide:
+    with open_input(source) as slide:
         if list(slide.dimensions)!=spec['size']:
-            raise ValueError('OpenSlide 原图尺寸与阅片界面不一致')
+            raise ValueError('计算节点原图尺寸与阅片界面不一致')
         x,y,w,h=spec['rect']
         tile,step,batch,scale=[spec[k] for k in ('tile','stride','batch','scale')]
         level=slide.get_best_level_for_downsample(scale)

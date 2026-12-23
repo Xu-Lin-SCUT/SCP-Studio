@@ -35,6 +35,27 @@ class Compute(unittest.TestCase):
             self.assertEqual([p for p in z.namelist() if p.endswith('.onnx')],['builtin/he/versatile_he.onnx'])
             self.assertEqual(json.loads(z.read('plugins/kather/model.json'))['classes'][0],'BACK')
 
+    def test_kfb_regions(self):
+        from compute.worker import open_input
+        from test_kfb import fixture
+        from scp.kfb import KFB
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'sample.KFB'
+            fixture(path)
+            with open_input(path) as slide:
+                self.assertEqual(slide.dimensions,(1025,513))
+                self.assertEqual(slide.get_best_level_for_downsample(3),1)
+                patch=slide.read_region((490,490),0,(535,23))
+                self.assertEqual(patch.getchannel('A').getextrema(),(255,255))
+                reader=KFB(path)
+                for x,y in [(0,0),(22,0),(534,22)]:
+                    u,v=x+490,y+490
+                    tile=reader.tile(11,u//512,v//512)
+                    self.assertEqual(patch.getpixel((x,y))[:3],tile.getpixel((u%512,v%512)))
+                self.assertEqual(slide.read_region((1024,512),1,(1,1)).getpixel((0,0))[3],255)
+        with zipfile.ZipFile(io.BytesIO(compute.bundle())) as z:
+            self.assertEqual(z.read('agent/scp_kfb.py'),(compute.ROOT/'scp/kfb.py').read_bytes())
+
     def test_streaming_edge(self):
         import sys
         from compute import worker

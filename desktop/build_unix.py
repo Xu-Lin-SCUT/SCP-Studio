@@ -5,7 +5,7 @@ import subprocess
 
 args = [sys.executable,'-m','PyInstaller','--clean','--noconfirm','--onedir',
         '--name','SCP Studio','--paths','.', '--add-data','web:web',
-        '--add-data','models:models','--add-data','scp/onnx_worker.py:scp','--add-data','compute/*.py:compute',
+        '--add-data','models:models','--add-data','scp/onnx_worker.py:scp','--add-data','scp/kfb.py:scp','--add-data','compute/*.py:compute',
         '--collect-binaries','onnxruntime','--collect-all','shapely','--collect-all','h5py','--collect-all','nacl',
         '--add-data','slides/CMU-1-Small-Region.svs:slides',
         '--collect-all','openslide_bin','--collect-all','imagecodecs',

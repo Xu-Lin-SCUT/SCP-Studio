@@ -12,6 +12,20 @@ const defaults = {
   基质区域: [0, 0, 255, 255],
   其他区域: [142, 255, 111, 255],
 };
+// Rectangle corners are continuous level-zero coordinates, independent of zoom.
+export function rectangleSize(mark, mpp) {
+  if (mark?.tool !== tools[1] && mark?.tool !== tools[2]) return null;
+  const [[x,y],[u,v]] = mark.location;
+  const width = Math.abs(u-x), height = Math.abs(v-y);
+  const calibrated = [mpp?.[0],mpp?.[1]].every(n=>Number.isFinite(n) && n>0);
+  const fmt = n => n > 0 && n < .005 ? "<0.005" : String(Number(n.toFixed(2)));
+  const pair = (w,h,unit) => fmt(w)+" × "+fmt(h)+" "+unit;
+  return {
+    pixels: pair(width,height,"px"),
+    physical: calibrated ? pair(width*mpp[0],height*mpp[1],"μm") : null,
+  };
+}
+
 export function distance([a, b], mpp) {
   return Math.hypot((a[0] - b[0]) * mpp[0], (a[1] - b[1]) * mpp[1]);
 }
@@ -246,6 +260,23 @@ export function drawShape(
     ctx.fillRect((x + x2 - w) / 2 - 5, (y + y2) / 2 - 23, w + 10, 21);
     ctx.fillStyle = "white";
     ctx.fillText(txt, (x + x2 - w) / 2, (y + y2) / 2 - 8);
+  }
+  if (preview && (a.tool === tools[1] || a.tool === tools[2])) {
+    const dim = rectangleSize(a, mpp);
+    const label = dim.pixels + " · " + (dim.physical || "未校准");
+    ctx.font = "600 12px Segoe UI, sans-serif";
+    const transform = ctx.getTransform();
+    const width = ctx.canvas.width / transform.a, height = ctx.canvas.height / transform.d;
+    const size = Math.min(width-8,ctx.measureText(label).width+16);
+    const left = Math.max(4,Math.min(width-size-4,(x+x2-size)/2));
+    const top = Math.min(y,y2), bottom = Math.max(y,y2);
+    const pos = Math.max(4,Math.min(height-27,top>=34 ? top-31 : bottom+8));
+    ctx.fillStyle = "#142c3eee";
+    ctx.fillRect(left,pos,size,23);
+    ctx.fillStyle = "white";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label,left+8,pos+12,Math.max(1,size-16));
   }
   if (selected || preview) {
     ctx.fillStyle = "white";

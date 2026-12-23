@@ -23,7 +23,7 @@ import {
   api,
 } from "./ui.js";
 import { datasetSettings, labelFile } from "./dataset.js";
-import { validate, tools } from "./marks.js";
+import { validate, tools, rectangleSize } from "./marks.js";
 
 function category(app, r, old) {
   const remember = () => {
@@ -282,6 +282,16 @@ export function fixed(app) {
     }
   });
 }
+function rectangleDetails(mark, mpp) {
+  const dim=rectangleSize(mark,mpp);
+  if(!dim)return "";
+  return '<div id="rectSize">' +
+    field("原图宽 × 高",dim.pixels) +
+    (dim.physical ? field("实际宽 × 高",dim.physical)+'<small>按 X / Y 像素尺寸 '+esc(formatMPP(mpp))+' 换算</small>'
+      : '<small>缺少有效 MPP，请在「图像 → 像素校准」填写 X / Y。</small>') +
+    '</div>';
+}
+
 export function marks(app) {
   const p = app.active,
     r = p.rec,
@@ -389,6 +399,7 @@ export function marks(app) {
           (a.distance ? Number(a.distance).toFixed(1) + " μm" : "") +
           "</small>" +
           icon("locate-fixed") +
+          (first + j === r.sel ? rectangleDetails(a,r.mpp) : "") +
           "</div>",
       )
       .join("") +
